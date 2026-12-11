@@ -1,5 +1,6 @@
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot -Parent)
+$port = if ([string]::IsNullOrWhiteSpace($env:PORT)) { '3001' } else { $env:PORT }
 
 $names = @(
     'PORT', 'HOST', 'OTEL_EXPORTER_OTLP_ENDPOINT', 'OTEL_EXPORTER_OTLP_HEADERS',
@@ -31,7 +32,7 @@ try {
     $plainToken = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($pointer)
     $basic = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("1961114:$plainToken"))
     $plainToken = $null
-    $env:PORT = '3001'
+    $env:PORT = $port
     $env:HOST = '127.0.0.1'
     $env:OTEL_EXPORTER_OTLP_ENDPOINT = 'https://otlp-gateway-prod-ap-south-1.grafana.net/otlp'
     $env:OTEL_EXPORTER_OTLP_HEADERS = "Authorization=Basic $basic"
@@ -41,7 +42,7 @@ try {
     $env:OTEL_LOGS_EXPORTER = 'otlp'
     $env:OTEL_METRIC_EXPORT_INTERVAL = '15000'
     $basic = $null
-    Write-Host 'Starting http://localhost:3001. Keep this terminal open; Ctrl+C stops the app.'
+    Write-Host "Starting http://localhost:$port. Keep this terminal open; Ctrl+C stops the app."
     & node dist/server.js
     $exitCode = $LASTEXITCODE
 }

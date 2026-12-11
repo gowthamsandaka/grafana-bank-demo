@@ -72,7 +72,7 @@ API-backed actions (loading accounts, transfers, generated activity, slow/error 
 
 This branch, `demo/transfer-service-outage`, contains an inverted outage guard: every positive transfer amount is incorrectly treated as a service outage and returns HTTP 503 before reaching the SQLite ledger. It is an isolated demo regression: it does not change `main`, contact a payment network, or modify account balances. The transfer success regression test is expected to fail on this branch until the route is fixed.
 
-1. Run this branch locally with the personal demo stack's OTLP settings. Keep the service on loopback; do not expose it publicly.
+1. Run this branch locally with the personal demo stack's OTLP settings. If the main demo already uses port 3001, set `$env:PORT = '3002'` before `npm run start:cloud`. Keep the service on loopback; do not expose it publicly.
 2. Submit a small transfer in the Northstar Bank UI. It should fail with 503, and Grafana should record a `POST /api/transfers` error in metrics, logs, and traces.
 3. In Grafana Assistant, ask it to investigate the transfer failures, inspect the linked `gowthamsandaka/grafana-bank-demo` repository and this branch, fix the regression, add or keep a passing transfer test, and prepare a pull request. Do not merge.
 4. Review the proposed code and test results. The GitHub integration is configured to ask before publishing a pull request.
