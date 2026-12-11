@@ -56,6 +56,35 @@ test("loads local settings and serves the bank without cloud credentials", async
   assert.deepEqual(await response.json(), { status: "ok", service: "grafana-bank" });
 });
 
+test("posts a valid transfer and updates both account balances", async (t) => {
+  const { url } = await startApp(t);
+  const before = await (await fetch(`${url}/api/accounts`)).json();
+  const amountCents = 100;
+  const response = await fetch(`${url}/api/transfers`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      fromAccountId: "acct-demo-1001",
+      toAccountId: "acct-demo-1002",
+      amountCents,
+      note: "Grafana incident recovery demo",
+    }),
+  });
+
+  assert.equal(response.status, 201);
+  assert.deepEqual(await response.json(), { status: "posted" });
+
+  const after = await (await fetch(`${url}/api/accounts`)).json();
+  assert.equal(
+    after.find(({ id }) => id === "acct-demo-1001").balanceCents,
+    before.find(({ id }) => id === "acct-demo-1001").balanceCents - amountCents,
+  );
+  assert.equal(
+    after.find(({ id }) => id === "acct-demo-1002").balanceCents,
+    before.find(({ id }) => id === "acct-demo-1002").balanceCents + amountCents,
+  );
+});
+
 test("exports bank actions as OTLP request traces, metrics, and correlated logs", async (t) => {
   const received = [];
   const collector = createServer(async (request, response) => {
