@@ -1,0 +1,268 @@
+import { context, SpanKind, SpanStatusCode, trace } from "@opentelemetry/api";
+import {
+  demoMeter as meter,
+  demoTracer as tracer,
+  emitLog,
+  finishTelemetry,
+  markSpanError,
+} from "./telemetry.js";
+import express, { type ErrorRequestHandler } from "express";
+import { existsSync, mkdirSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  createDatabase,
+  createDemoTransaction,
+  createTransfer,
+  listAccounts,
+  listTransactions,
+} from "./database.js";
+
+const app = express();
+const port = Number(process.env.PORT ?? 3001);
+const databasePath =
+  process.env.DATABASE_PATH ?? path.resolve("data/grafana-bank.sqlite");
+mkdirSync(path.dirname(databasePath), { recursive: true });
+const db = createDatabase(databasePath);
+const httpRequestCounter = meter.createCounter("http_server_requests_total", {
+  description: "Number of HTTP requests handled by the demo service",
+});
+const httpRequestDuration = meter.createHistogram("http_server_request_duration_ms", {
+  description: "HTTP request duration for the demo service",
+  unit: "ms",
+});
+const transferCounter = meter.createCounter("bank_transfers_total", {
+  description: "Number of completed demo bank transfers",
+});
+const demoErrorCounter = meter.createCounter("bank_demo_errors_total", {
+  description: "Number of intentionally triggered demo errors",
+});
+const demoLatency = meter.createHistogram("bank_demo_latency_ms", {
+  description: "Latency of intentionally delayed demo requests",
+  unit: "ms",
+});
+
+app.use(express.json({ limit: "16kb" }));
+
+app.use((request, response, next) => {
+  const route = request.path.startsWith("/api/") ? request.path : "/*";
+  const startedAt = performance.now();
+  const span = tracer.startSpan(`${request.method} ${route}`, {
+    kind: SpanKind.SERVER,
+    attributes: {
+      "http.request.method": request.method,
+      "http.route": route,
+      "server.address": "grafana-bank",
+    },
+  });
+
+  context.with(trace.setSpan(context.active(), span), () => {
+    response.once("finish", () => {
+      const duration = performance.now() - startedAt;
+      const attributes = {
+        method: request.method,
+        route,
+        status_code: response.statusCode,
+      };
+      httpRequestCounter.add(1, attributes);
+      httpRequestDuration.record(duration, attributes);
+      span.setAttribute("http.response.status_code", response.statusCode);
+      if (response.statusCode >= 500) {
+        span.setStatus({ code: SpanStatusCode.ERROR });
+        emitLog("warn", "HTTP request completed with server error", attributes);
+      } else {
+        emitLog("info", "HTTP request completed", attributes);
+      }
+      span.end();
+    });
+    next();
+  });
+});
+
+app.get("/api/health", (_request, response) => {
+  db.prepare("SELECT 1").get();
+  response.json({ status: "ok", service: "grafana-bank" });
+});
+
+app.get("/api/accounts", (_request, response, next) => {
+  try {
+    response.json(listAccounts(db));
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.get("/api/transactions", (request, response, next) => {
+  try {
+    const accountId =
+      typeof request.query.accountId === "string"
+        ? request.query.accountId
+        : undefined;
+    response.json(listTransactions(db, accountId));
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.post("/api/transfers", (request, response, next) => {
+  const { fromAccountId, toAccountId, amountCents, note } = request.body ?? {};
+  if (
+    typeof fromAccountId !== "string" ||
+    typeof toAccountId !== "string" ||
+    fromAccountId === toAccountId ||
+    !Number.isSafeInteger(amountCents) ||
+    amountCents <= 0 ||
+    typeof note !== "string" ||
+    note.trim().length === 0 ||
+    note.length > 100
+  ) {
+    response.status(400).json({ error: "Invalid transfer details" });
+    return;
+  }
+
+  try {
+    createTransfer(db, fromAccountId, toAccountId, amountCents, note.trim());
+    transferCounter.add(1, { outcome: "success" });
+    emitLog("info", "Demo transfer posted", { outcome: "success" });
+    response.status(201).json({ status: "posted" });
+  } catch (error) {
+    if (error instanceof Error && error.message === "account_not_found") {
+      response.status(404).json({ error: "Account not found" });
+      return;
+    }
+    if (error instanceof Error && error.message === "insufficient_funds") {
+      transferCounter.add(1, { outcome: "rejected" });
+      emitLog("warn", "Demo transfer rejected", { outcome: "insufficient_funds" });
+      response.status(409).json({ error: "Insufficient funds" });
+      return;
+    }
+    next(error);
+  }
+});
+
+app.post("/api/demo/activity", (_request, response, next) => {
+  try {
+    for (let index = 0; index < 3; index += 1) {
+      createDemoTransaction(db);
+    }
+    response.status(201).json({ generated: 3 });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.get("/api/demo/slow", async (request, response) => {
+  const requestedDelay = Number(request.query.ms ?? 1_500);
+  const delayMs = Number.isFinite(requestedDelay)
+    ? Math.max(100, Math.min(5_000, Math.floor(requestedDelay)))
+    : 1_500;
+  await new Promise((resolve) => setTimeout(resolve, delayMs));
+  demoLatency.record(delayMs, { scenario: "slow" });
+  response.json({ scenario: "slow", delayMs });
+});
+
+app.get("/api/demo/error", (request, response) => {
+  const scenario =
+    request.query.kind === "temporary" ? "temporary" : "service-unavailable";
+  demoErrorCounter.add(1, { scenario });
+  response.status(503).json({
+    error: "Simulated demo failure",
+    scenario,
+    message: "This endpoint intentionally returns 503 for observability demos.",
+  });
+});
+
+app.post("/api/demo/agent", async (_request, response, next) => {
+  try {
+    const result = await tracer.startActiveSpan(
+      "demo-agent.run",
+      {
+        attributes: {
+          "gen_ai.operation.name": "chat",
+          "gen_ai.provider.name": "grafana-bank-demo",
+          "gen_ai.request.model": "simulated-bank-assistant",
+        },
+      },
+      async (span) => {
+        try {
+          const accounts = listAccounts(db);
+          span.setAttribute("gen_ai.usage.input_tokens", 118);
+          span.setAttribute("gen_ai.usage.output_tokens", 42);
+          span.addEvent("demo-agent.tool_call", {
+            "tool.name": "list_demo_accounts",
+            "tool.success": true,
+          });
+          return {
+            answer: `The demo bank has ${accounts.length} sample accounts. No external AI model was called.`,
+            model: "simulated-bank-assistant",
+          };
+        } finally {
+          span.end();
+        }
+      },
+    );
+    response.json(result);
+  } catch (error) {
+    next(error);
+  }
+});
+
+const currentFile = fileURLToPath(import.meta.url);
+const currentDirectory = path.dirname(currentFile);
+const webDirectory = path.resolve(currentDirectory, "../web-dist");
+if (existsSync(webDirectory)) {
+  app.use(express.static(webDirectory));
+  app.get("/{*path}", (_request, response) => {
+    response.sendFile(path.join(webDirectory, "index.html"));
+  });
+}
+
+const errors: ErrorRequestHandler = (error, _request, response, _next) => {
+  emitLog("error", "Unhandled API error", {
+    error_type: error instanceof Error ? error.name : "UnknownError",
+  });
+  markSpanError(error);
+  if (!response.headersSent) {
+    response.status(500).json({ error: "Internal server error" });
+  }
+};
+app.use(errors);
+
+const server = app.listen(port, process.env.HOST ?? "127.0.0.1", (error?: Error) => {
+  if (error) {
+    emitLog("error", "Unable to start Grafana Bank demo; check whether the port is in use", {
+      port,
+      error_type: error.name,
+    });
+    db.close();
+    void finishTelemetry().then(
+      () => { process.exitCode = 1; },
+      () => {
+        console.error("OpenTelemetry shutdown failed after server startup failure");
+        process.exitCode = 1;
+      },
+    );
+    return;
+  }
+  const address = server.address();
+  console.log(
+    JSON.stringify({
+      level: "info",
+      message: "Grafana Bank demo started",
+      port: typeof address === "object" && address ? address.port : port,
+      telemetryExport:
+        process.env.OTEL_EXPORTER_OTLP_ENDPOINT?.length
+          ? "configured"
+          : "disabled",
+    }),
+  );
+});
+
+for (const signal of ["SIGINT", "SIGTERM"] as const) {
+  process.on(signal, () => {
+    server.close(() => {
+      db.close();
+      void finishTelemetry().finally(() => process.exit(0));
+    });
+  });
+}

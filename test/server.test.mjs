@@ -1,0 +1,131 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { createServer as createTcpServer } from "node:net";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+
+const serverFile = fileURLToPath(new URL("../dist/server.js", import.meta.url));
+
+async function startApp(t, envFile = "") {
+  const directory = await mkdtemp(path.join(tmpdir(), "grafana-bank-test-"));
+  await writeFile(path.join(directory, ".env"), `PORT=0\nDATABASE_PATH=:memory:\n${envFile}`);
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(([name]) =>
+      !name.startsWith("OTEL_") && !["PORT", "HOST", "DATABASE_PATH"].includes(name),
+    ),
+  );
+  const child = spawn(process.execPath, ["--env-file-if-exists=.env", serverFile], {
+    cwd: directory,
+    env,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let output = "";
+  let errors = "";
+  child.stdout.setEncoding("utf8").on("data", (chunk) => { output += chunk; });
+  child.stderr.setEncoding("utf8").on("data", (chunk) => { errors += chunk; });
+  const exited = once(child, "exit");
+  t.after(async () => {
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+    await exited;
+    await rm(directory, { recursive: true, force: true });
+  });
+  await waitFor(() => output.includes("Grafana Bank demo started") || child.exitCode !== null);
+  const startup = output.split("\n").filter(Boolean).map((line) => JSON.parse(line))
+    .find((record) => record.message === "Grafana Bank demo started");
+  assert.ok(startup, `App failed to start: ${errors}`);
+  return { url: `http://127.0.0.1:${startup.port}`, startup };
+}
+
+async function waitFor(condition) {
+  const deadline = Date.now() + 15000;
+  while (!condition()) {
+    assert.ok(Date.now() < deadline, "Timed out waiting for app or telemetry");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}
+
+test("loads local settings and serves the bank without cloud credentials", async (t) => {
+  const { url, startup } = await startApp(t);
+  assert.equal(startup.telemetryExport, "disabled");
+  const response = await fetch(`${url}/api/health`);
+  assert.deepEqual(await response.json(), { status: "ok", service: "grafana-bank" });
+});
+
+test("exports bank actions as OTLP request traces, metrics, and correlated logs", async (t) => {
+  const received = [];
+  const collector = createServer(async (request, response) => {
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    received.push({ url: request.url, body: JSON.parse(Buffer.concat(chunks).toString()) });
+    response.writeHead(200, { "content-type": "application/json" }).end("{}");
+  });
+  collector.listen(0, "127.0.0.1");
+  await once(collector, "listening");
+  t.after(() => new Promise((resolve) => {
+    collector.closeAllConnections();
+    collector.close(resolve);
+  }));
+  const { url } = await startApp(t, [
+    `OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:${collector.address().port}`,
+    "OTEL_EXPORTER_OTLP_PROTOCOL=http/json",
+    "OTEL_TRACES_EXPORTER=otlp",
+    "OTEL_METRICS_EXPORTER=otlp",
+    "OTEL_LOGS_EXPORTER=otlp",
+    "OTEL_BSP_SCHEDULE_DELAY=100",
+    "OTEL_BLRP_SCHEDULE_DELAY=100",
+    "OTEL_METRIC_EXPORT_INTERVAL=100",
+    "OTEL_METRIC_EXPORT_TIMEOUT=100",
+  ].join("\n"));
+  assert.equal((await fetch(`${url}/api/demo/error`)).status, 503);
+  assert.equal((await fetch(`${url}/api/demo/agent`, { method: "POST" })).status, 200);
+  await waitFor(() => ["/v1/traces", "/v1/metrics", "/v1/logs"]
+    .every((endpoint) => received.some(({ url }) => url === endpoint)));
+  const resources = received.flatMap(({ body }) => body.resourceSpans ?? []);
+  const spans = resources.flatMap(({ scopeSpans }) => scopeSpans.flatMap(({ spans }) => spans));
+  const logs = received.flatMap(({ body }) => body.resourceLogs ?? [])
+    .flatMap(({ scopeLogs }) => scopeLogs.flatMap(({ logRecords }) => logRecords));
+  const metrics = received.flatMap(({ body }) => body.resourceMetrics ?? [])
+    .flatMap(({ scopeMetrics }) => scopeMetrics.flatMap(({ metrics }) => metrics));
+  const errorSpan = spans.find(({ name }) => name === "GET /api/demo/error");
+  assert.ok(errorSpan);
+  assert.equal(errorSpan.kind, 2);
+  assert.equal(errorSpan.status.code, 2);
+  assert.ok(logs.some((log) => log.traceId === errorSpan.traceId
+    && log.body.stringValue === "HTTP request completed with server error"));
+  const agentSpan = spans.find(({ name }) => name === "demo-agent.run");
+  const agentRequest = spans.find(({ name }) => name === "POST /api/demo/agent");
+  assert.equal(agentSpan?.traceId, agentRequest?.traceId);
+  assert.equal(agentSpan?.parentSpanId, agentRequest?.spanId);
+  assert.ok(metrics.some(({ name }) => name === "bank_demo_errors_total"));
+  assert.ok(resources.every(({ resource }) => resource.attributes
+    .some(({ key, value }) => key === "service.name" && value.stringValue === "grafana-bank")));
+});
+
+test("reports a port conflict as failure instead of announcing successful startup", async (t) => {
+  const occupied = createTcpServer();
+  occupied.listen(0, "127.0.0.1");
+  await once(occupied, "listening");
+  t.after(() => new Promise((resolve) => occupied.close(resolve)));
+  const child = spawn(process.execPath, [serverFile], {
+    env: {
+      ...process.env,
+      HOST: "127.0.0.1",
+      PORT: String(occupied.address().port),
+      DATABASE_PATH: ":memory:",
+      OTEL_SDK_DISABLED: "true",
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let output = "";
+  child.stdout.setEncoding("utf8").on("data", (chunk) => { output += chunk; });
+  t.after(() => { if (child.exitCode === null) child.kill(); });
+  const [code] = await once(child, "exit");
+  assert.equal(code, 1);
+  assert.ok(output.includes("Unable to start Grafana Bank demo"));
+  assert.ok(!output.includes('"message":"Grafana Bank demo started"'));
+});

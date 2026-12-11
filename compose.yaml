@@ -1,0 +1,23 @@
+services:
+  grafana-bank:
+    build: .
+    ports:
+      - "127.0.0.1:3001:3000"
+    environment:
+      PORT: "3000"
+      HOST: "0.0.0.0"
+      DATABASE_PATH: /data/grafana-bank.sqlite
+      OTEL_SERVICE_NAME: grafana-bank
+      OTEL_RESOURCE_ATTRIBUTES: deployment.environment.name=demo,service.namespace=demo
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      OTEL_EXPORTER_OTLP_HEADERS: ${OTEL_EXPORTER_OTLP_HEADERS:-}
+      OTEL_TRACES_EXPORTER: ${OTEL_TRACES_EXPORTER:-none}
+      OTEL_METRICS_EXPORTER: ${OTEL_METRICS_EXPORTER:-none}
+      OTEL_LOGS_EXPORTER: ${OTEL_LOGS_EXPORTER:-none}
+      OTEL_METRIC_EXPORT_INTERVAL: "15000"
+    volumes:
+      - bank-data:/data
+    restart: unless-stopped
+
+volumes:
+  bank-data:
