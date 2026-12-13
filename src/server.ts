@@ -6,6 +6,7 @@ import {
   finishTelemetry,
   markSpanError,
 } from "./telemetry.js";
+import { runAgent } from "./agent.js";
 import express, { type ErrorRequestHandler } from "express";
 import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
@@ -202,6 +203,23 @@ app.post("/api/demo/agent", async (_request, response, next) => {
       },
     );
     response.json(result);
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.post("/api/chat", async (request, response, next) => {
+  try {
+    const { message, conversationId } = request.body ?? {};
+    if (typeof message !== "string" || message.trim() === "" || message.length > 500) {
+      response.status(400).json({ error: "message must be 1-500 characters" });
+      return;
+    }
+    const id =
+      typeof conversationId === "string" && /^[\w-]{1,64}$/.test(conversationId)
+        ? conversationId
+        : undefined;
+    response.json(await runAgent(db, message.trim(), id));
   } catch (error) {
     next(error);
   }

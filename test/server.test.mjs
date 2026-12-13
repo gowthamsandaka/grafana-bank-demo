@@ -106,6 +106,23 @@ test("exports bank actions as OTLP request traces, metrics, and correlated logs"
     .some(({ key, value }) => key === "service.name" && value.stringValue === "grafana-bank")));
 });
 
+test("chat agent answers from bank data, reports token usage, and rejects bad input", async (t) => {
+  const { url } = await startApp(t);
+  const post = (body) => fetch(`${url}/api/chat`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const ok = await post({ message: "What is my balance?", conversationId: "conv-1" });
+  assert.equal(ok.status, 200);
+  const result = await ok.json();
+  assert.equal(result.conversationId, "conv-1");
+  assert.equal(result.tool, "get_account_balances");
+  assert.match(result.answer, /combined balance/);
+  assert.ok(result.usage.inputTokens > 0 && result.usage.outputTokens > 0);
+  assert.equal((await post({ message: "" })).status, 400);
+});
+
 test("reports a port conflict as failure instead of announcing successful startup", async (t) => {
   const occupied = createTcpServer();
   occupied.listen(0, "127.0.0.1");

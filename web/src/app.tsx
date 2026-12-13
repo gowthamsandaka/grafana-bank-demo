@@ -40,6 +40,68 @@ async function api<T>(url: string, init?: RequestInit): Promise<T> {
   return body as T;
 }
 
+type ChatTurn = { role: "user" | "agent"; text: string; meta?: string };
+
+function ChatPanel() {
+  const [turns, setTurns] = useState<ChatTurn[]>([
+    { role: "agent", text: "Hi, I’m the Northstar assistant. Ask about your balances or recent activity." },
+  ]);
+  const [input, setInput] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [conversationId, setConversationId] = useState<string | undefined>();
+
+  async function send(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const message = input.trim();
+    if (!message || busy) return;
+    setInput("");
+    setBusy(true);
+    setTurns((current) => [...current, { role: "user", text: message }]);
+    try {
+      const result = await api<{
+        conversationId: string;
+        answer: string;
+        usage: { inputTokens: number; outputTokens: number };
+        latencyMs: number;
+      }>("/api/chat", { method: "POST", body: JSON.stringify({ message, conversationId }) });
+      setConversationId(result.conversationId);
+      setTurns((current) => [...current, {
+        role: "agent",
+        text: result.answer,
+        meta: `${result.usage.inputTokens} in / ${result.usage.outputTokens} out tokens · ${result.latencyMs} ms`,
+      }]);
+    } catch (error) {
+      setTurns((current) => [...current, {
+        role: "agent",
+        text: error instanceof Error ? error.message : "The assistant is unavailable.",
+      }]);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="panel chat-panel" aria-label="Northstar assistant">
+      <div className="panel-heading">
+        <div><p className="eyebrow">AI ASSISTANT</p><h2>Ask Northstar</h2></div>
+        <span className="transfer-symbol">✦</span>
+      </div>
+      <div className="chat-log" aria-live="polite">
+        {turns.map((turn, index) => (
+          <div className={`chat-turn ${turn.role}`} key={index}>
+            <p>{turn.text}</p>
+            {turn.meta && <small>{turn.meta}</small>}
+          </div>
+        ))}
+      </div>
+      <form className="chat-form" onSubmit={send}>
+        <input value={input} onChange={(event) => setInput(event.target.value)} maxLength={500} placeholder="e.g. What is my balance?" aria-label="Message" />
+        <button className="button button-primary" type="submit" disabled={busy}>{busy ? "…" : "Send"}</button>
+      </form>
+    </section>
+  );
+}
+
 export function App() {
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
@@ -258,6 +320,8 @@ export function App() {
           </table>
         </div>
       </section>
+
+      <ChatPanel />
 
       <section className="demo-lab">
         <div className="lab-heading">
