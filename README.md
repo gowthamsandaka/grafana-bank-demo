@@ -68,6 +68,22 @@ API-backed actions (loading accounts, transfers, generated activity, slow/error 
 4. Use **Run AI-agent trace** to create a simulated GenAI/tool span without an API key.
 5. In Grafana Cloud, inspect `grafana-bank` telemetry and ask Assistant to compare normal and simulated periods.
 
+## Incident-to-fix demo: transfer service outage
+
+This branch, `demo/transfer-service-outage`, contains an inverted outage guard: every positive transfer amount is incorrectly treated as a service outage and returns HTTP 503 before reaching the SQLite ledger. It is an isolated demo regression: it does not change `main`, contact a payment network, or modify account balances. The transfer success regression test is expected to fail on this branch until the route is fixed.
+
+1. Run this branch locally with the personal demo stack's OTLP settings. If the main demo already uses port 3001, set `$env:PORT = '3002'` before `npm run start:cloud`. Keep the service on loopback; do not expose it publicly.
+2. Submit a small transfer in the Northstar Bank UI. It should fail with 503, and Grafana should record a `POST /api/transfers` error in metrics, logs, and traces.
+3. In Grafana Assistant, ask it to investigate the transfer failures, inspect the linked `gowthamsandaka/grafana-bank-demo` repository and this branch, fix the regression, add or keep a passing transfer test, and prepare a pull request. Do not merge.
+4. Review the proposed code and test results. The GitHub integration is configured to ask before publishing a pull request.
+5. After the fix is approved and deployed to the local demo app, submit another fictional transfer and confirm a 201 response and successful telemetry.
+
+The app must be running from this branch for the incident telemetry to appear. The `npm test` failure on the deliberately broken branch is expected; the transfer test should pass after the Assistant's fix.
+
+### Fix: `fix/transfer-503-guard`
+
+The `fix/transfer-503-guard` branch repairs the inverted outage guard by removing the check that returned HTTP 503 for every positive `amountCents`. Valid transfers once again reach the SQLite ledger and `POST /api/transfers` returns 201, while invalid input still returns 400. The transfer success regression test passes on this branch. The fix has not been deployed; run it locally and repeat step 5 to confirm the 201 response and successful telemetry.
+
 ## API
 
 - `GET /api/health`
