@@ -7,6 +7,9 @@ import { demoMeter, demoTracer, emitLog } from "./telemetry.js";
 export const AGENT_NAME = "northstar-assistant";
 export const AGENT_MODEL = "simulated-bank-assistant-1";
 const PROVIDER = "grafana-bank-demo";
+// Illustrative per-million-token prices for the simulated model, used only for demo cost panels.
+const INPUT_USD_PER_MILLION = 0.5;
+const OUTPUT_USD_PER_MILLION = 1.5;
 
 const tokenUsage = demoMeter.createHistogram("gen_ai.client.token.usage", {
   description: "Input and output tokens used by the demo agent",
@@ -14,6 +17,14 @@ const tokenUsage = demoMeter.createHistogram("gen_ai.client.token.usage", {
 });
 const operationDuration = demoMeter.createHistogram("gen_ai.client.operation.duration", {
   description: "Duration of demo agent operations",
+  unit: "s",
+});
+const usageCost = demoMeter.createHistogram("gen_ai.usage.cost", {
+  description: "Simulated cost in USD of demo agent requests",
+  unit: "USD",
+});
+const timeToFirstToken = demoMeter.createHistogram("gen_ai.server.time_to_first_token", {
+  description: "Simulated time to first token",
   unit: "s",
 });
 const toolCalls = demoMeter.createCounter("gen_ai.agent.tool_calls_total", {
@@ -140,6 +151,15 @@ export async function runAgent(
               "gen_ai.usage.input_tokens": inputTokens,
               "gen_ai.usage.output_tokens": outputTokens,
               "gen_ai.response.finish_reasons": ["stop"],
+              // Opts this span into Grafana Agent Observability; the content is fictional demo text.
+              "agento11y.record": true,
+              "gen_ai.agent.name": AGENT_NAME,
+              "gen_ai.input.messages": JSON.stringify([
+                { role: "user", parts: [{ type: "text", content: message }] },
+              ]),
+              "gen_ai.output.messages": JSON.stringify([
+                { role: "assistant", parts: [{ type: "text", content: answer }] },
+              ]),
             },
           },
           async (chatSpan) => {
@@ -151,9 +171,22 @@ export async function runAgent(
           },
         );
 
-        const baseTokenAttributes = { ...metricAttributes, "gen_ai.response.model": AGENT_MODEL };
-        tokenUsage.record(inputTokens, { ...baseTokenAttributes, "gen_ai.token.type": "input" });
-        tokenUsage.record(outputTokens, { ...baseTokenAttributes, "gen_ai.token.type": "output" });
+        const chatAttributes = {
+          "gen_ai.operation.name": "chat",
+          "gen_ai.provider.name": PROVIDER,
+          "gen_ai.system": PROVIDER,
+          "gen_ai.request.model": AGENT_MODEL,
+          "gen_ai.response.model": AGENT_MODEL,
+          "gen_ai.agent.name": AGENT_NAME,
+        };
+        tokenUsage.record(inputTokens, { ...chatAttributes, "gen_ai.token.type": "input" });
+        tokenUsage.record(outputTokens, { ...chatAttributes, "gen_ai.token.type": "output" });
+        usageCost.record(
+          (inputTokens * INPUT_USD_PER_MILLION + outputTokens * OUTPUT_USD_PER_MILLION) / 1_000_000,
+          chatAttributes,
+        );
+        timeToFirstToken.record(0.04, chatAttributes);
+        operationDuration.record(0.04, chatAttributes);
         agentSpan.setAttribute("gen_ai.usage.input_tokens", inputTokens);
         agentSpan.setAttribute("gen_ai.usage.output_tokens", outputTokens);
 
