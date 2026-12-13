@@ -120,11 +120,6 @@ app.post("/api/transfers", (request, response, next) => {
     return;
   }
 
-  if (amountCents > 0) {
-    response.status(503).json({ error: "Transfer service unavailable" });
-    return;
-  }
-
   try {
     createTransfer(db, fromAccountId, toAccountId, amountCents, note.trim());
     transferCounter.add(1, { outcome: "success" });

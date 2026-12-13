@@ -80,6 +80,10 @@ This branch, `demo/transfer-service-outage`, contains an inverted outage guard: 
 
 The app must be running from this branch for the incident telemetry to appear. The `npm test` failure on the deliberately broken branch is expected; the transfer test should pass after the Assistant's fix.
 
+### Fix: `assistant/fix-transfer-503-guard`
+
+The `assistant/fix-transfer-503-guard` branch repairs the inverted outage guard by removing the check that returned HTTP 503 for every positive `amountCents`. Valid transfers once again reach the SQLite ledger and `POST /api/transfers` returns 201, while invalid input still returns 400. The transfer success regression test passes on this branch. The fix has not been deployed; run it locally and repeat step 5 to confirm the 201 response and successful telemetry.
+
 ## API
 
 - `GET /api/health`
