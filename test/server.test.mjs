@@ -60,6 +60,27 @@ test("loads local settings and serves the bank without cloud credentials", async
   assert.equal((await simulation.json()).available, false);
 });
 
+test("chat validates input before model calls and exposes exact transaction lookup", async (t) => {
+  const { url } = await startApp(t);
+  for (const body of [
+    {}, { message: " " }, { message: "x".repeat(501) },
+    { message: "Hello", conversationId: "../invalid" },
+    { message: "Hello", conversationId: 123 },
+  ]) {
+    const response = await fetch(`${url}/api/chat`, {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+    });
+    assert.equal(response.status, 400);
+    assert.equal(typeof (await response.json()).error, "string");
+  }
+  const found = await (await fetch(`${url}/api/transactions/txn-demo-001`)).json();
+  assert.equal(found.outcome, "found");
+  assert.equal(found.transaction.id, "txn-demo-001");
+  assert.equal(found.transaction.status, "posted");
+  assert.deepEqual(await (await fetch(`${url}/api/transactions/missing-id`)).json(),
+    { outcome: "not_found", transactionId: "missing-id" });
+});
+
 test("transfer traffic control validates input and can start and stop", async (t) => {
   const { url } = await startApp(t);
   const route = `${url}/api/demo/transfer-traffic`;
@@ -206,6 +227,14 @@ test("exports bank actions as OTLP request traces, metrics, and correlated logs"
     "OTEL_METRIC_EXPORT_TIMEOUT=100",
   ].join("\n"));
   assert.equal((await fetch(`${url}/api/demo/error?kind=temporary`)).status, 503);
+  const lookupTraceId = "1".repeat(32);
+  for (const [id, parent] of [["txn-demo-001", "2"], ["missing-id", "3"]]) {
+    const lookup = await fetch(`${url}/api/transactions/${id}`, {
+      headers: { traceparent: `00-${lookupTraceId}-${parent.repeat(16)}-01` },
+    });
+    assert.equal(lookup.status, 200);
+    await lookup.json();
+  }
   const observed = [];
   for (const [route, init] of [
     ["/api/transfers", {
@@ -233,11 +262,24 @@ test("exports bank actions as OTLP request traces, metrics, and correlated logs"
     event.operation.endsWith(route) && event.status === status && event.durationMs >= 0)));
   await waitFor(() => ["/v1/traces", "/v1/metrics", "/v1/logs"]
     .every((endpoint) => received.some(({ url }) => url === endpoint)));
+  await waitFor(() => received.flatMap(({ body }) => body.resourceSpans ?? [])
+    .flatMap(({ scopeSpans }) => scopeSpans.flatMap(({ spans }) => spans))
+    .some(({ name }) => name === "POST /api/demo/agent"));
   const resources = received.flatMap(({ body }) => body.resourceSpans ?? []);
   const spans = resources.flatMap(({ scopeSpans }) => scopeSpans.flatMap(({ spans }) => spans));
   const logs = received.flatMap(({ body }) => body.resourceLogs ?? [])
     .flatMap(({ scopeLogs }) => scopeLogs.flatMap(({ logRecords }) => logRecords));
   const metrics = exportedMetrics();
+  const lookupSpans = spans.filter(({ name }) => name === "GET /api/transactions/:id");
+  assert.equal(lookupSpans.length, 2);
+  assert.ok(lookupSpans.every(({ traceId }) => traceId === lookupTraceId));
+  assert.deepEqual(new Set(lookupSpans.map(({ parentSpanId }) => parentSpanId)),
+    new Set(["2".repeat(16), "3".repeat(16)]));
+  const lookupRoutes = metrics.filter(({ name }) => name === "http_server_requests_total")
+    .flatMap(({ sum }) => sum.dataPoints).flatMap(({ attributes }) => attributes)
+    .filter(({ key, value }) => key === "route" && value.stringValue.startsWith("/api/transactions/"));
+  assert.ok(lookupRoutes.length > 0);
+  assert.ok(lookupRoutes.every(({ value }) => value.stringValue === "/api/transactions/:id"));
   const errorSpan = spans.find(({ name }) => name === "GET /api/demo/error");
   assert.ok(errorSpan);
   assert.equal(errorSpan.kind, 2);
@@ -245,6 +287,8 @@ test("exports bank actions as OTLP request traces, metrics, and correlated logs"
   assert.ok(logs.some((log) => log.traceId === errorSpan.traceId
     && log.body.stringValue === "HTTP request completed with server error"));
   const agentSpan = spans.find(({ name }) => name === "demo-agent.run");
+  assert.ok(agentSpan.attributes.some(({ key, value }) =>
+    key === "gen_ai.agent.name" && value.stringValue === "northstar-simulation-agent"));
   const agentRequest = spans.find(({ name }) => name === "POST /api/demo/agent");
   assert.equal(agentSpan?.traceId, agentRequest?.traceId);
   assert.equal(agentSpan?.parentSpanId, agentRequest?.spanId);
