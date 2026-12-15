@@ -252,7 +252,7 @@ async function main() {
     }
   }
 
-  async function createReset(scenario = "service") {
+  async function createReset(scenario = "service", replacePending = false) {
     const definition = getScenario(scenario);
     state.error = null;
     const sha = await fetchMain();
@@ -262,8 +262,16 @@ async function main() {
     }
     const source = await checked("git", ["show", `${sha}:${definition.path}`]);
     const broken = introduceDefect(source, scenario);
-    if (state.reset && (await readPR(state.reset.number)).state === "OPEN") {
-      throw new Error("The previous reset PR is still open. Review it instead of creating duplicates.");
+    if (state.reset) {
+      const previous = await readPR(state.reset.number);
+      if (previous.state === "OPEN") {
+        if (!replacePending) throw new Error("The previous reset PR is still open. Review it instead of creating duplicates.");
+        assertResetPR(previous, state.reset);
+        await checked("gh", ["pr", "close", String(state.reset.number), "--repo", repository,
+          "--comment", "Superseded by a newly confirmed in-bank simulation after the earlier operation did not complete. This regression was not merged."]);
+        state.reset = null;
+        await save();
+      }
     }
     state.phase = "Creating deliberate demo regression PR";
     const id = `${Date.now()}-${randomBytes(3).toString("hex")}`;
@@ -310,7 +318,7 @@ async function main() {
         if (input.confirmed !== true) throw new Error("Confirm the deliberate demo code change first.");
         if (busy) throw new Error("A simulation or deployment is already running.");
         void exclusive(async () => {
-          await createReset(input.scenario);
+          await createReset(input.scenario, true);
           state.phase = "Validating the confirmed simulation before merge";
           const checkout = path.join(stateDir, "resets", state.reset.branch.slice("demo/reset-".length));
           await validateCheckout(checkout, true, input.scenario);

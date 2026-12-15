@@ -259,7 +259,10 @@ app.post("/api/demo/transfer-traffic", (request, response) => {
 app.all("/api/demo/simulation", async (request, response, next) => {
   const controlToken = process.env.DEMO_CONTROL_TOKEN;
   if (!controlToken) {
-    response.status(503).json({ error: "Simulation engine is not connected. Start the demo deployment service." });
+    response.status(request.method === "GET" ? 200 : 503).json({
+      available: false, busy: false, app: null, appError: null,
+      error: "Simulation engine is not connected. Start the demo deployment service.",
+    });
     return;
   }
   const address = server.address();
@@ -288,7 +291,11 @@ app.all("/api/demo/simulation", async (request, response, next) => {
       body: request.method === "POST" ? JSON.stringify(request.body) : undefined,
       signal: AbortSignal.timeout(10_000),
     });
-    response.status(result.status).json(await result.json());
+    const text = await result.text();
+    const body = result.headers.get("content-type")?.includes("application/json")
+      ? JSON.parse(text) : { error: text || `Simulation engine returned HTTP ${result.status}` };
+    if (!result.ok) emitLog("warn", "Simulation engine rejected request", { status_code: result.status });
+    response.status(result.status).json(request.method === "GET" && result.ok ? { ...body, available: true } : body);
   } catch (error) {
     next(error);
   }

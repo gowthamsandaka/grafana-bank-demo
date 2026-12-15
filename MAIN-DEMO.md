@@ -19,6 +19,8 @@ Git identity remains available in backend telemetry for investigation.
    The background deployment service creates a fresh labelled regression PR, merges
    that exact change normally, validates it and deploys main. No manual reset-PR steps
    are needed. Do not click repeatedly while it is applying.
+   If preparation fails before merge, selecting a simulation and confirming again
+   safely closes only its unchanged recorded pending PR and prepares a fresh attempt.
 3. Wait for the bank's live simulation status to show the actual failure or latency.
    Recurring traffic continues after deployment; this is not a one-off synthetic click.
 4. Open **Northstar Bank Watcher**, wait for detection or use **Run now**, then open

@@ -54,6 +54,9 @@ test("loads local settings and serves the bank without cloud credentials", async
   assert.equal(startup.telemetryExport, "disabled");
   const response = await fetch(`${url}/api/health`);
   assert.deepEqual(await response.json(), { status: "ok", service: "grafana-bank" });
+  const simulation = await fetch(`${url}/api/demo/simulation`);
+  assert.equal(simulation.status, 200);
+  assert.equal((await simulation.json()).available, false);
 });
 
 test("transfer traffic control validates input and can start and stop", async (t) => {
@@ -142,10 +145,15 @@ test("simulated agent completes its account tool successfully", async (t) => {
 
 test("bank simulation bridge requires a local confirmed request and keeps its credential server-side", async (t) => {
   const requests = [];
+  let plainTextRejection = false;
   const controller = createServer(async (request, response) => {
     let body = "";
     for await (const chunk of request) body += chunk;
     requests.push({ path: request.url, token: request.headers["x-demo-control"], body });
+    if (plainTextRejection) {
+      response.writeHead(403, { "content-type": "text/plain" }).end("Simulation approval expired");
+      return;
+    }
     response.writeHead(200, { "content-type": "application/json" }).end('{"accepted":true}');
   });
   controller.listen(0, "127.0.0.1");
@@ -162,6 +170,10 @@ test("bank simulation bridge requires a local confirmed request and keeps its cr
   assert.equal(result.status, 200);
   assert.deepEqual(await result.json(), { accepted: true });
   assert.deepEqual(requests, [{ path: "/api/simulate", token: "test-only", body: '{"scenario":"service","confirmed":true}' }]);
+  plainTextRejection = true;
+  const rejected = await send({ origin: url, "x-demo-simulation": "confirmed" });
+  assert.equal(rejected.status, 403);
+  assert.deepEqual(await rejected.json(), { error: "Simulation approval expired" });
 });
 
 test("exports bank actions as OTLP request traces, metrics, and correlated logs", async (t) => {
