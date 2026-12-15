@@ -39,6 +39,31 @@ Git identity remains available in backend telemetry for investigation.
 9. Choose **Simulate 503 Errors** again for the next presentation. Each cycle
    creates fresh telemetry and PRs. Only one code regression is introduced at a time.
 
+## Bank assistant and Agent Observability
+
+**Ask Northstar** remains available in the bank on both tabs. It is separate from
+Grafana Assistant, which investigates incidents and prepares repair PRs.
+
+The bank assistant uses the existing Copilot account and allowance with SDK 2.0.12.
+Ask for Alex Morgan's balance, an activity report, or the status of `txn-demo-001`.
+Follow-up messages retain conversation context; **+** starts a new conversation.
+Its only tools read this bank's actual accounts and ledger. Unknown customers or
+transaction IDs are `not_found`, not invented successes or service failures.
+
+The existing OTLP integration exports real conversation text, tool arguments/results,
+correlated agent/model/tool spans, actual failures and measured latency. Model token
+usage is recorded only when the provider reports it. Use fictional data only: this
+demo deliberately records conversations and tool results, with no redaction claim.
+Missing Copilot authentication, model errors and tool errors are failures, never
+replaced with scripted model answers.
+
+In Grafana Agent Observability, select `northstar-assistant` and provider
+`github-copilot` for real conversations. The existing background synthetic probe is
+separately named `northstar-simulation-agent`; it does not call an AI model.
+The Simulation tab still has only **Simulate 503 Errors**, and no paused Watches
+are reactivated by restoring chat. Its transfer fault does not deliberately break
+the assistant's read-only account tools.
+
 ## Background setup
 
 In PowerShell 7, from this folder:

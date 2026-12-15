@@ -1,4 +1,5 @@
 node_modules/
+data/agent-sessions/
 .secrets/
 .main-demo/
 .tsupgrader/

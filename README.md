@@ -4,17 +4,18 @@ Northstar Bank is the fictional application used for the demo.
 
 For the repeatable **Watcher → Investigation → Grafana Assistant fix PR → Change review →
 merge → automatic main deployment** presentation, see [MAIN-DEMO.md](MAIN-DEMO.md).
-The presenter controls run on localhost:3003 and show the exact main commit deployed on
-localhost:3001. Each new audience starts with a reviewed demo-reset PR, not audience branches.
+Use the existing bank's **Simulation** tab on localhost:3001. There is no separate
+presenter application or deployment page.
 
-A fictional full-stack banking application for demonstrating Grafana Cloud. It uses seeded, fake accounts and transactions only. It does not connect to payment networks, call an external AI model, or contain real customer information.
+A fictional full-stack banking application for demonstrating Grafana Cloud. It uses seeded, fake accounts and transactions only. It does not connect to payment networks or contain real customer information. **Ask Northstar** uses a real Copilot model and read-only bank tools.
 
 ## What the demo includes
 
 - React + TypeScript web UI, Node.js/Express API, and a persistent SQLite ledger.
 - Safe transfer flow with atomic balance updates and a balanced two-entry ledger.
-- Buttons to generate ordinary transactions, a slow request, an HTTP 503, and a simulated AI-agent/tool-call trace.
-- OpenTelemetry SDK metrics, request spans, and structured logs, plus a simulated GenAI trace. The simulated agent makes no external model request.
+- A repeatable **Simulate 503 Errors** action with automatic source injection and deployment.
+- The original **Ask Northstar** chat with conversation context, real balances/status/activity tools, and actual Copilot usage.
+- OpenTelemetry metrics, request spans, structured logs, and real agent/model/tool traces. The separate background simulated agent makes no external model request.
 - Docker-compatible image and Compose file for local container deployment.
 
 ## Run locally without containers
@@ -63,25 +64,26 @@ The personal stack is `https://breezychinchilla635.grafana.net`. Its OpenTelemet
 
 The script sends only this demo's telemetry, passes the credential through the child process environment, restores the shell environment on exit, and does not save the token to disk. The endpoint and instance ID are specific to this stack. The bank application does not configure Grafana Pages, Watchers, or Automations by itself, and an ingestion token does not give dashboard/Pages administration access.
 
-API-backed actions (loading accounts, transfers, generated activity, slow/error scenarios, and the simulated agent) emit telemetry. Browser-only interactions, JavaScript errors, and browser performance are not instrumented by this server SDK.
+API-backed actions, including chat, emit telemetry. Conversation text and tool arguments/results are intentionally recorded for Agent Observability: use fictional data only. Browser-only interactions, JavaScript errors, and browser performance are not instrumented by this server SDK.
 
 ## Demo sequence
 
-1. Use **Generate activity** to create normal traffic.
-2. Make a small transfer between the seeded accounts.
-3. Use **Simulate high latency** and **Simulate service error** to create contrasting signals for Grafana investigations and watchers.
-4. Use **Run AI-agent trace** to create a simulated GenAI/tool span without an API key.
-5. In Grafana Cloud, inspect `grafana-bank` telemetry and ask Assistant to compare normal and simulated periods.
+1. Make a small transfer between the seeded accounts; background traffic runs automatically under the main-demo launcher.
+2. Use **Ask Northstar** to ask for Alex Morgan's balance or transaction `txn-demo-001`.
+3. Inspect real conversations, tool outcomes and measured latency in Grafana Agent Observability, filtering `northstar-assistant` / `github-copilot`.
+4. Follow [MAIN-DEMO.md](MAIN-DEMO.md) for the separate 503 Watch, Investigation, fix PR and recovery cycle.
 
 ## API
 
 - `GET /api/health`
 - `GET /api/accounts`
 - `GET /api/transactions?accountId=...`
+- `GET /api/transactions/:id` (exact ledger lookup; missing entries return `not_found`)
+- `POST /api/chat` (`message`, optional `conversationId`; real Copilot assistant)
 - `POST /api/transfers`
 - `POST /api/demo/activity`
 - `GET /api/demo/slow?ms=2200` (delay is capped at 5 seconds)
-- `GET /api/demo/error` (intentionally returns 503)
+- `GET /api/demo/error` (healthy normally; `?kind=temporary` returns a one-shot 503)
 - `POST /api/demo/agent` (simulated agent span)
 
 ## Security and cost boundaries
@@ -91,3 +93,4 @@ API-backed actions (loading accounts, transfers, generated activity, slow/error 
 - OTLP export is off by default. Enabling it sends telemetry to the endpoint configured in `.env`.
 - Use only a dedicated Grafana Cloud ingestion credential with the minimum required write permissions. Do not reuse the Kubernetes onboarding token.
 - The app has no user authentication and is for local demonstration only.
+- Bank chat requires an authenticated Copilot account and consumes its allowance. Missing model usage is reported as unavailable, never estimated. Recorded conversations and tool results are not redacted.

@@ -10,6 +10,7 @@ import express, { type ErrorRequestHandler, type Response } from "express";
 import { isTransferAvailable } from "./transfer-policy.js";
 import { demoDelayMs } from "./latency-policy.js";
 import { isAgentToolAvailable } from "./agent-policy.js";
+import { BankAgent } from "./agent.js";
 import { transferAmountCeiling } from "./transfer-limit.js";
 import { isDemoServiceAvailable } from "./service-policy.js";
 import { randomBytes } from "node:crypto";
@@ -22,6 +23,7 @@ import {
   createTransfer,
   listAccounts,
   listTransactions,
+  getTransaction,
 } from "./database.js";
 
 const app = express();
@@ -30,6 +32,7 @@ const databasePath =
   process.env.DATABASE_PATH ?? path.resolve("data/grafana-bank.sqlite");
 mkdirSync(path.dirname(databasePath), { recursive: true });
 const db = createDatabase(databasePath);
+const agent = new BankAgent();
 const httpRequestCounter = meter.createCounter("http_server_requests_total", {
   description: "Number of HTTP requests handled by the demo service",
 });
@@ -147,6 +150,37 @@ app.get("/api/transactions", (request, response, next) => {
         ? request.query.accountId
         : undefined;
     response.json(listTransactions(db, accountId));
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.get("/api/transactions/:id", (request, response, next) => {
+  try {
+    const transaction = getTransaction(db, request.params.id);
+    response.json(transaction ? { outcome: "found", transaction }
+      : { outcome: "not_found", transactionId: request.params.id });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.post("/api/chat", async (request, response, next) => {
+  try {
+    const { message, conversationId } = request.body ?? {};
+    if (typeof message !== "string" || message.trim() === "" || message.length > 500) {
+      response.status(400).json({ error: "message must be 1-500 characters" });
+      return;
+    }
+    if (conversationId !== undefined &&
+        (typeof conversationId !== "string" || !/^[\w-]{1,64}$/.test(conversationId))) {
+      response.status(400).json({ error: "conversationId must be 1-64 letters, digits, underscores or hyphens" });
+      return;
+    }
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Bank server is not listening");
+    const result = await agent.run(message.trim(), `http://127.0.0.1:${address.port}`, conversationId);
+    response.json(result);
   } catch (error) {
     next(error);
   }
@@ -382,7 +416,7 @@ app.post("/api/demo/agent", async (_request, response, next) => {
       {
         attributes: {
           "gen_ai.operation.name": "invoke_agent",
-          "gen_ai.agent.name": "northstar-assistant",
+          "gen_ai.agent.name": "northstar-simulation-agent",
           "gen_ai.provider.name": "grafana-bank-demo",
           "gen_ai.request.model": "simulated-bank-assistant",
         },
@@ -412,7 +446,7 @@ app.post("/api/demo/agent", async (_request, response, next) => {
           };
         } finally {
           const attributes = {
-            "gen_ai.agent.name": "northstar-assistant",
+            "gen_ai.agent.name": "northstar-simulation-agent",
             "gen_ai.operation.name": "invoke_agent",
             outcome,
           };
@@ -483,7 +517,13 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.on(signal, () => {
     server.close(() => {
       db.close();
-      void finishTelemetry().finally(() => process.exit(0));
+      void agent.stop().then(() => finishTelemetry()).then(
+        () => process.exit(0),
+        (error: unknown) => {
+          console.error("Assistant or telemetry shutdown failed", error);
+          process.exit(1);
+        },
+      );
     });
   });
 }

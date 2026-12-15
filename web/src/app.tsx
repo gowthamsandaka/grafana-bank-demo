@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 
 type Account = {
   id: string;
@@ -46,6 +46,122 @@ async function api<T>(url: string, init?: RequestInit): Promise<T> {
     throw new Error(body.error ?? `Request failed (${response.status})`);
   }
   return body as T;
+}
+
+type ChatTurn = { role: "user" | "agent"; text: string; meta?: string; status?: "error" };
+
+function ChatPanel() {
+  const [isOpen, setIsOpen] = useState(true);
+  const [turns, setTurns] = useState<ChatTurn[]>([
+    {
+      role: "agent",
+      text: "Hi, I'm Northstar's AI assistant. I can check fictional customer balances, verify transaction status, and build activity reports using live bank API tools. Try asking about Alex Morgan.",
+    },
+  ]);
+  const [input, setInput] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [conversationId, setConversationId] = useState<string | undefined>();
+  const chatLogRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (isOpen && chatLogRef.current) {
+      chatLogRef.current.scrollTo({
+        top: chatLogRef.current.scrollHeight,
+        behavior: "smooth",
+      });
+    }
+  }, [isOpen, turns]);
+
+  function startNewConversation() {
+    setConversationId(undefined);
+    setTurns([{
+      role: "agent",
+      text: "New conversation started. Ask for a customer's balance, an activity report, or a transaction status by ID.",
+    }]);
+  }
+
+  async function send(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const message = input.trim();
+    if (!message || busy) return;
+    setInput("");
+    setBusy(true);
+    setTurns((current) => [...current, { role: "user", text: message }]);
+    try {
+      const result = await api<{
+        conversationId: string;
+        answer: string;
+        model: string;
+        usage: { inputTokens: number; outputTokens: number } | null;
+        latencyMs: number;
+        status: "ok" | "error";
+      }>("/api/chat", { method: "POST", body: JSON.stringify({ message, conversationId }) });
+      setConversationId(result.conversationId);
+      setTurns((current) => [...current, {
+        role: "agent",
+        text: result.answer,
+        meta: `${result.status === "error" ? "TOOL FAILURE · " : ""}${result.model} · ${result.usage ? `${result.usage.inputTokens} in / ${result.usage.outputTokens} out tokens` : "Usage not reported"} · ${result.latencyMs} ms`,
+        status: result.status === "error" ? "error" : undefined,
+      }]);
+    } catch (error) {
+      setTurns((current) => [...current, {
+        role: "agent",
+        text: error instanceof Error ? error.message : "The assistant is unavailable.",
+        status: "error",
+      }]);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <aside className="assistant-widget" aria-label="Northstar demo assistant">
+      <section
+        className="assistant-window"
+        id="northstar-chat-window"
+        role="dialog"
+        aria-labelledby="assistant-title"
+        aria-describedby="assistant-disclosure"
+        hidden={!isOpen}
+      >
+        <header className="assistant-header">
+          <span className="assistant-avatar" aria-hidden="true">✦</span>
+          <div className="assistant-identity">
+            <strong id="assistant-title">Ask Northstar</strong>
+            <span>Grafana AI observability demo</span>
+          </div>
+          <button className="assistant-header-button" type="button" onClick={startNewConversation}
+            disabled={busy} aria-label="Start a new conversation" title="New conversation">+</button>
+          <button className="assistant-header-button" type="button" onClick={() => setIsOpen(false)}
+            aria-label="Minimize assistant" title="Minimize">−</button>
+        </header>
+        <div className="chat-log" ref={chatLogRef} aria-live="polite">
+          {turns.map((turn, index) => (
+            <div className={`chat-turn ${turn.role}${turn.status ? ` ${turn.status}` : ""}`} key={index}>
+              <p>{turn.text}</p>
+              {turn.meta && <small>{turn.meta}</small>}
+            </div>
+          ))}
+          {busy && <div className="chat-turn agent"><p>Thinking…</p></div>}
+        </div>
+        <form className="chat-form" onSubmit={send}>
+          <input value={input} onChange={(event) => setInput(event.target.value)} maxLength={500}
+            placeholder="What is Alex Morgan's balance?" aria-label="Message Northstar" />
+          <button className="button button-primary" type="submit" disabled={busy || !input.trim()}>
+            {busy ? "…" : "Send"}
+          </button>
+        </form>
+        <p className="chat-disclosure" id="assistant-disclosure" role="note">
+          Real Copilot model and read-only bank tools. Uses your Copilot allowance.
+          Conversations and tool results are demo telemetry. Fictional data only; no dollar-cost estimates.
+        </p>
+      </section>
+      <button className="assistant-launcher" type="button" onClick={() => setIsOpen((open) => !open)}
+        aria-expanded={isOpen} aria-controls="northstar-chat-window">
+        <span aria-hidden="true">✦</span> {isOpen ? "Close chat" : "Ask Northstar"}
+      </button>
+    </aside>
+  );
 }
 
 export function App() {
@@ -116,7 +232,7 @@ export function App() {
           : signals?.lastAgentStatus === 503 ? "Agent failure active: the simulated account tool is returning HTTP 503."
             : signals?.lastSlowDelayMs !== null && signals?.lastSlowDelayMs !== undefined && signals.lastSlowDelayMs >= 2000
               ? `High latency active: requests are taking ${signals.lastSlowDelayMs} ms.`
-              : healthy ? "Normal operation: transfers HTTP 201, low latency, agent tool healthy."
+              : healthy ? "Normal operation: transfers HTTP 201."
                 : "Waiting for live workload results.");
 
   async function simulate() {
@@ -345,7 +461,8 @@ export function App() {
         </div>
       </section>
 
-      <footer><span>Northstar Bank is a fictional observability demo. No real accounts, payments, or AI provider calls.</span><span>Built for Grafana Cloud · <b>DEMO</b></span></footer>
+      <footer><span>Northstar Bank is a fictional observability demo. No real accounts or payments.</span><span>Built for Grafana Cloud · <b>DEMO</b></span></footer>
+      <ChatPanel />
     </main>
   );
 }

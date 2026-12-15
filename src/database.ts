@@ -112,6 +112,12 @@ export function listTransactions(
   return (accountId ? query.all(accountId) : query.all()) as Transaction[];
 }
 
+export function getTransaction(db: DatabaseSync, id: string): Transaction | undefined {
+  return db.prepare(
+    "SELECT id, account_id AS accountId, counterparty, description, amount_cents AS amountCents, created_at AS createdAt, status FROM transactions WHERE id = ?",
+  ).get(id) as Transaction | undefined;
+}
+
 export function createTransfer(
   db: DatabaseSync,
   fromAccountId: string,
