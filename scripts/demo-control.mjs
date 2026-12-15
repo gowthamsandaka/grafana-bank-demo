@@ -90,7 +90,7 @@ export function reconcileMainStatus(state, sha, failedInBackground) {
   if (sha !== state.deployedCommit) return false;
   if (failedInBackground && state.error !== null) {
     state.error = null;
-    state.phase = "Main deployed; verify live transfer status below";
+    state.phase = state.deployedPhase;
   }
   return true;
 }
@@ -99,7 +99,7 @@ async function main() {
   mkdirSync(stateDir, { recursive: true });
   const state = {
     repository, branch: "main", phase: "Starting", mainCommit: null,
-    deployedCommit: null, error: null, reset: null, app: null,
+    deployedCommit: null, deployedPhase: null, error: null, reset: null, app: null,
   };
   if (existsSync(stateFile)) state.reset = JSON.parse(await readFile(stateFile, "utf8")).reset ?? null;
   const save = async () => {
@@ -234,7 +234,8 @@ async function main() {
       });
       if (!traffic.ok) throw new Error("App started, but transfer workload could not be resumed.");
       state.deployedCommit = sha;
-      state.phase = intentionalReset ? "Demo defect deployed from main" : "Main deployed; verify live transfer status below";
+      state.deployedPhase = intentionalReset ? "Demo defect deployed from main" : "Main deployed; verify live transfer status below";
+      state.phase = state.deployedPhase;
       state.error = null;
       failedCommit = null;
       console.log(`${state.phase}: ${sha}`);

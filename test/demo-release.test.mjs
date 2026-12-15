@@ -6,7 +6,10 @@ import { introduceDefect, matchesDeliberateDefect, assertResetPR, validationAcce
 import { createControlServer, reconcileMainStatus } from "../scripts/demo-control.mjs";
 
 test("successful main sync clears a recovered polling error but preserves action and new-release errors", () => {
-  const state = { deployedCommit: "current", phase: "Action failed", error: "GitHub temporarily unavailable" };
+  const state = {
+    deployedCommit: "current", deployedPhase: "Main deployed; verify live transfer status below",
+    phase: "Action failed", error: "GitHub temporarily unavailable",
+  };
   assert.equal(reconcileMainStatus(state, "new", true), false);
   assert.equal(state.error, "GitHub temporarily unavailable");
   assert.equal(reconcileMainStatus(state, "current", false), true);
@@ -17,6 +20,12 @@ test("successful main sync clears a recovered polling error but preserves action
   state.phase = "Reset PR ready";
   assert.equal(reconcileMainStatus(state, "current", true), true);
   assert.equal(state.phase, "Reset PR ready");
+  state.deployedPhase = "Demo defect deployed from main";
+  state.phase = "Action failed";
+  state.error = "GitHub temporarily unavailable";
+  assert.equal(reconcileMainStatus(state, "current", true), true);
+  assert.equal(state.error, null);
+  assert.equal(state.phase, "Demo defect deployed from main");
 });
 
 test("reset changes only the known healthy predicate and refuses an already-broken policy", () => {
