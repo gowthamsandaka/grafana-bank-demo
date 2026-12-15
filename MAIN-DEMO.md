@@ -144,6 +144,9 @@ Every presentation has new telemetry, a new reset PR and a new Assistant repair 
 - Keep the controller folder stable during a presentation. New main application commits
   deploy automatically; changes to the controller itself require a reviewed restart.
 - The UI displays errors explicitly. Retry deployment only after reviewing the failure.
+- A temporary GitHub connectivity failure does not stop the running bank. Once main
+  can be checked again, a recovered polling error clears automatically if the deployed
+  commit is still current. Explicit action errors and rejected new releases remain visible.
 - Investigation, PR creation, CI, deployment and Watcher recovery take variable time.
   Use clearly labelled prior results as a fallback, not as pretend live output.
 - The controlled reset recognizes the known policy predicate and its two focused

@@ -86,6 +86,15 @@ export function createControlServer({ token, onAction, getStatus, html }) {
   });
 }
 
+export function reconcileMainStatus(state, sha, failedInBackground) {
+  if (sha !== state.deployedCommit) return false;
+  if (failedInBackground && state.error !== null) {
+    state.error = null;
+    state.phase = "Main deployed; verify live transfer status below";
+  }
+  return true;
+}
+
 async function main() {
   mkdirSync(stateDir, { recursive: true });
   const state = {
@@ -99,13 +108,15 @@ async function main() {
   };
   const token = randomBytes(32).toString("hex");
   let busy = false;
+  let backgroundFailure = false;
   let bank = null;
   let failedCommit = null;
 
-  async function exclusive(action) {
+  async function exclusive(action, background = false) {
     if (busy) throw new Error("An operation is already running. Wait for its result.");
     busy = true;
     try { await action(); } catch (error) {
+      backgroundFailure = background;
       state.phase = "Action failed";
       state.error = error.message;
       throw error;
@@ -125,7 +136,11 @@ async function main() {
 
   async function deploy() {
     const sha = await fetchMain();
-    if (sha === state.deployedCommit || sha === failedCommit) return;
+    if (reconcileMainStatus(state, sha, backgroundFailure)) {
+      backgroundFailure = false;
+      return;
+    }
+    if (sha === failedCommit) return;
     state.error = null;
     state.phase = `Validating main ${sha.slice(0, 7)}`;
     try {
@@ -300,14 +315,14 @@ async function main() {
   });
   console.log("Northstar main demo control: http://localhost:3003");
   const poll = setInterval(() => {
-    if (!busy) void exclusive(deploy).catch((error) => console.error("Main deployment:", error.message));
+    if (!busy) void exclusive(deploy, true).catch((error) => console.error("Main deployment:", error.message));
   }, 15_000);
   for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => {
     clearInterval(poll);
     if (bank && bank.exitCode === null) bank.kill();
     server.close();
   });
-  await exclusive(deploy).catch((error) => console.error("Initial deployment:", error.message));
+  await exclusive(deploy, true).catch((error) => console.error("Initial deployment:", error.message));
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {

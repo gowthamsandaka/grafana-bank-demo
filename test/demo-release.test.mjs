@@ -3,7 +3,21 @@ import { once } from "node:events";
 import { request as httpRequest } from "node:http";
 import { test } from "node:test";
 import { introduceDefect, matchesDeliberateDefect, assertResetPR, validationAccepted } from "../scripts/demo-release.mjs";
-import { createControlServer } from "../scripts/demo-control.mjs";
+import { createControlServer, reconcileMainStatus } from "../scripts/demo-control.mjs";
+
+test("successful main sync clears a recovered polling error but preserves action and new-release errors", () => {
+  const state = { deployedCommit: "current", phase: "Action failed", error: "GitHub temporarily unavailable" };
+  assert.equal(reconcileMainStatus(state, "new", true), false);
+  assert.equal(state.error, "GitHub temporarily unavailable");
+  assert.equal(reconcileMainStatus(state, "current", false), true);
+  assert.equal(state.error, "GitHub temporarily unavailable");
+  assert.equal(reconcileMainStatus(state, "current", true), true);
+  assert.equal(state.error, null);
+  assert.equal(state.phase, "Main deployed; verify live transfer status below");
+  state.phase = "Reset PR ready";
+  assert.equal(reconcileMainStatus(state, "current", true), true);
+  assert.equal(state.phase, "Reset PR ready");
+});
 
 test("reset changes only the known healthy predicate and refuses an already-broken policy", () => {
   const source = "export function isTransferAvailable(amountCents: number): boolean {\n  return amountCents > 0;\n}\n";
