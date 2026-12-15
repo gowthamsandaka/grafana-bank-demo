@@ -7,6 +7,7 @@ import {
   markSpanError,
 } from "./telemetry.js";
 import express, { type ErrorRequestHandler } from "express";
+import { isTransferAvailable } from "./transfer-policy.js";
 import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -120,6 +121,14 @@ app.post("/api/transfers", (request, response, next) => {
     return;
   }
 
+  if (!isTransferAvailable(amountCents)) {
+    emitLog("error", "Transfer availability policy rejected a valid request", {
+      code_path: "src/transfer-policy.ts",
+    });
+    response.status(503).json({ error: "Transfer service unavailable" });
+    return;
+  }
+
   try {
     createTransfer(db, fromAccountId, toAccountId, amountCents, note.trim());
     transferCounter.add(1, { outcome: "success" });
@@ -149,6 +158,90 @@ app.post("/api/demo/activity", (_request, response, next) => {
   } catch (error) {
     next(error);
   }
+});
+
+let transferTraffic: NodeJS.Timeout | undefined;
+let nextTransferForward = true;
+let lastTransferStatus: number | null = null;
+let lastTransferAt: string | null = null;
+
+app.get("/api/demo/deployment", (_request, response) => {
+  response.json({
+    repository: "gowthamsandaka/grafana-bank-demo",
+    branch: process.env.DEMO_BRANCH ?? "local",
+    commit: process.env.DEMO_COMMIT ?? "unversioned",
+    deployedAt: process.env.DEMO_DEPLOYED_AT ?? null,
+    transferTraffic: Boolean(transferTraffic),
+    lastTransferStatus,
+    lastTransferAt,
+  });
+});
+
+if (process.env.DEMO_BASELINE !== "off") {
+  setInterval(() => {
+    const address = server.address();
+    if (!address || typeof address === "string") return;
+    for (const route of ["/api/accounts", "/api/demo/slow?ms=150"]) {
+      void fetch(`http://127.0.0.1:${address.port}${route}`)
+        .then(async (result) => {
+          await result.arrayBuffer();
+          if (!result.ok) throw new Error(`HTTP ${result.status} on ${route}`);
+        })
+        .catch((error: unknown) => emitLog("error", "Remediation baseline traffic failed", {
+          error: error instanceof Error ? error.message : String(error),
+        }));
+    }
+  }, 15_000).unref();
+}
+
+async function sendDemoTransfer(): Promise<void> {
+  const address = server.address();
+  if (!address || typeof address === "string") return;
+  const from = nextTransferForward ? "acct-demo-1001" : "acct-demo-1002";
+  const to = nextTransferForward ? "acct-demo-1002" : "acct-demo-1001";
+  nextTransferForward = !nextTransferForward;
+  try {
+    const result = await fetch(`http://127.0.0.1:${address.port}/api/transfers`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        fromAccountId: from, toAccountId: to, amountCents: 1,
+        note: "Repeatable remediation demo traffic",
+      }),
+    });
+    await result.arrayBuffer();
+    lastTransferStatus = result.status;
+    lastTransferAt = new Date().toISOString();
+    emitLog(result.ok ? "info" : "warn", "Remediation demo transfer completed", {
+      status_code: result.status,
+    });
+  } catch (error) {
+    emitLog("error", "Remediation demo traffic failed", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
+app.get("/api/demo/transfer-traffic", (_request, response) => {
+  response.json({ active: Boolean(transferTraffic) });
+});
+
+app.post("/api/demo/transfer-traffic", (request, response) => {
+  if (typeof request.body?.active !== "boolean") {
+    response.status(400).json({ error: "active must be a boolean" });
+    return;
+  }
+  if (request.body.active && !transferTraffic) {
+    void sendDemoTransfer();
+    transferTraffic = setInterval(() => void sendDemoTransfer(), 5_000);
+    transferTraffic.unref();
+    emitLog("info", "Remediation demo transfer traffic started");
+  } else if (!request.body.active && transferTraffic) {
+    clearInterval(transferTraffic);
+    transferTraffic = undefined;
+    emitLog("info", "Remediation demo transfer traffic stopped");
+  }
+  response.json({ active: Boolean(transferTraffic) });
 });
 
 app.get("/api/demo/slow", async (request, response) => {

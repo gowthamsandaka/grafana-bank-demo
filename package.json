@@ -12,7 +12,7 @@
     "dev:web": "vite --host 0.0.0.0",
     "start": "node --env-file-if-exists=.env dist/server.js",
     "start:cloud": "powershell -NoProfile -File .\\scripts\\start-cloud.ps1",
-    "test": "npm run build:server && node --test"
+    "test": "npm run build:server && node --test test/*.test.mjs"
   },
   "dependencies": {
     "@opentelemetry/api": "^1.10.0",
