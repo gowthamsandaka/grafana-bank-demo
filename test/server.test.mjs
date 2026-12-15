@@ -206,15 +206,37 @@ test("exports bank actions as OTLP request traces, metrics, and correlated logs"
     "OTEL_METRIC_EXPORT_TIMEOUT=100",
   ].join("\n"));
   assert.equal((await fetch(`${url}/api/demo/error?kind=temporary`)).status, 503);
-  await fetch(`${url}/api/demo/agent`, { method: "POST" });
+  const observed = [];
+  for (const [route, init] of [
+    ["/api/transfers", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ fromAccountId: "acct-demo-1001", toAccountId: "acct-demo-1002", amountCents: 1 }),
+    }],
+    ["/api/demo/slow?ms=100", undefined],
+    ["/api/demo/error", undefined],
+    ["/api/demo/agent", { method: "POST" }],
+  ]) {
+    const response = await fetch(`${url}${route}`, init);
+    await response.arrayBuffer();
+    observed.push({ route: route.split("?")[0], status: response.status });
+  }
+  const exportedMetrics = () => received.flatMap(({ body }) => body.resourceMetrics ?? [])
+    .flatMap(({ scopeMetrics }) => scopeMetrics.flatMap(({ metrics }) => metrics));
+  await waitFor(() => observed.every(({ route, status }) => exportedMetrics()
+    .filter(({ name }) => name === "http_server_requests_total")
+    .flatMap(({ sum }) => sum.dataPoints)
+    .some(({ attributes }) => attributes.some(({ key, value }) => key === "route" && value.stringValue === route) &&
+      attributes.some(({ key, value }) => key === "status_code" && String(value.intValue) === String(status)))));
+  const activity = (await (await fetch(`${url}/api/demo/simulation`)).json()).activity;
+  assert.ok(observed.every(({ route, status }) => activity.some((event) =>
+    event.operation.endsWith(route) && event.status === status && event.durationMs >= 0)));
   await waitFor(() => ["/v1/traces", "/v1/metrics", "/v1/logs"]
     .every((endpoint) => received.some(({ url }) => url === endpoint)));
   const resources = received.flatMap(({ body }) => body.resourceSpans ?? []);
   const spans = resources.flatMap(({ scopeSpans }) => scopeSpans.flatMap(({ spans }) => spans));
   const logs = received.flatMap(({ body }) => body.resourceLogs ?? [])
     .flatMap(({ scopeLogs }) => scopeLogs.flatMap(({ logRecords }) => logRecords));
-  const metrics = received.flatMap(({ body }) => body.resourceMetrics ?? [])
-    .flatMap(({ scopeMetrics }) => scopeMetrics.flatMap(({ metrics }) => metrics));
+  const metrics = exportedMetrics();
   const errorSpan = spans.find(({ name }) => name === "GET /api/demo/error");
   assert.ok(errorSpan);
   assert.equal(errorSpan.kind, 2);
