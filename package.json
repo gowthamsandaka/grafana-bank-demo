@@ -6,7 +6,7 @@
   "scripts": {
     "build": "npm run build:server && npm run build:web",
     "build:server": "tsc -p tsconfig.server.json",
-    "build:web": "vite build",
+    "build:web": "tsc --noEmit && vite build",
     "dev": "concurrently -k \"npm:dev:server\" \"npm:dev:web\"",
     "dev:server": "npm run build:server -- --watch",
     "dev:web": "vite --host 0.0.0.0",

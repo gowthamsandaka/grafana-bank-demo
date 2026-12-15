@@ -6,8 +6,13 @@ import {
   finishTelemetry,
   markSpanError,
 } from "./telemetry.js";
-import express, { type ErrorRequestHandler } from "express";
+import express, { type ErrorRequestHandler, type Response } from "express";
 import { isTransferAvailable } from "./transfer-policy.js";
+import { demoDelayMs } from "./latency-policy.js";
+import { isAgentToolAvailable } from "./agent-policy.js";
+import { transferAmountCeiling } from "./transfer-limit.js";
+import { isDemoServiceAvailable } from "./service-policy.js";
+import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -42,6 +47,41 @@ const demoLatency = meter.createHistogram("bank_demo_latency_ms", {
   description: "Latency of intentionally delayed demo requests",
   unit: "ms",
 });
+const agentToolCalls = meter.createCounter("gen_ai_agent_tool_calls_total");
+const agentDuration = meter.createHistogram("gen_ai_client_operation_duration", { unit: "s" });
+type WorkerStatus = { busy: boolean; pendingSimulation: boolean; error: string | null };
+let workerStatus: WorkerStatus = { busy: true, pendingSimulation: false, error: null };
+const pendingSimulations = new Map<string, { response: Response; timer: NodeJS.Timeout }>();
+const simulationActivity: { at: string; operation: string; status: number; durationMs: number }[] = [];
+function record(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object";
+}
+process.on("message", (message: unknown) => {
+  if (!record(message)) { emitLog("warn", "Rejected invalid deployment message"); return; }
+  if (message.type === "demo-status" && record(message.status)) {
+    const status = message.status;
+    if (typeof status.busy === "boolean" && typeof status.pendingSimulation === "boolean" &&
+        (status.error === null || typeof status.error === "string")) {
+      workerStatus = { busy: status.busy, pendingSimulation: status.pendingSimulation, error: status.error };
+    } else emitLog("warn", "Rejected malformed deployment status");
+  } else if (message.type === "simulation-result" && typeof message.id === "string") {
+    const pending = pendingSimulations.get(message.id);
+    if (!pending) { emitLog("warn", "Received an expired simulation response"); return; }
+    pendingSimulations.delete(message.id);
+    clearTimeout(pending.timer);
+    if (typeof message.error === "string") pending.response.status(409).json({ error: message.error });
+    else if (message.accepted === true) pending.response.json({ accepted: true });
+    else pending.response.status(502).json({ error: "Invalid simulation acknowledgement" });
+  } else emitLog("warn", "Unrecognized deployment message");
+});
+process.on("disconnect", () => {
+  emitLog("error", "Automatic deployment connection closed");
+  for (const { response, timer } of pendingSimulations.values()) {
+    clearTimeout(timer);
+    response.status(503).json({ error: "Automatic deployment disconnected. Check status before trying again." });
+  }
+  pendingSimulations.clear();
+});
 
 app.use(express.json({ limit: "16kb" }));
 
@@ -60,6 +100,13 @@ app.use((request, response, next) => {
   context.with(trace.setSpan(context.active(), span), () => {
     response.once("finish", () => {
       const duration = performance.now() - startedAt;
+      if (["/api/transfers", "/api/demo/slow", "/api/demo/error", "/api/demo/agent"].includes(route)) {
+        simulationActivity.unshift({
+          at: new Date().toISOString(), operation: `${request.method} ${route}`,
+          status: response.statusCode, durationMs: Math.round(duration),
+        });
+        simulationActivity.length = Math.min(simulationActivity.length, 30);
+      }
       const attributes = {
         method: request.method,
         route,
@@ -113,6 +160,7 @@ app.post("/api/transfers", (request, response, next) => {
     fromAccountId === toAccountId ||
     !Number.isSafeInteger(amountCents) ||
     amountCents <= 0 ||
+    amountCents > transferAmountCeiling() ||
     typeof note !== "string" ||
     note.trim().length === 0 ||
     note.length > 100
@@ -164,6 +212,9 @@ let transferTraffic: NodeJS.Timeout | undefined;
 let nextTransferForward = true;
 let lastTransferStatus: number | null = null;
 let lastTransferAt: string | null = null;
+let lastSlowDelayMs: number | null = null;
+let lastAgentStatus: number | null = null;
+let lastServiceStatus: number | null = null;
 
 app.get("/api/demo/deployment", (_request, response) => {
   response.json({
@@ -174,6 +225,9 @@ app.get("/api/demo/deployment", (_request, response) => {
     transferTraffic: Boolean(transferTraffic),
     lastTransferStatus,
     lastTransferAt,
+    lastSlowDelayMs,
+    lastAgentStatus,
+    lastServiceStatus,
   });
 });
 
@@ -181,10 +235,15 @@ if (process.env.DEMO_BASELINE !== "off") {
   setInterval(() => {
     const address = server.address();
     if (!address || typeof address === "string") return;
-    for (const route of ["/api/accounts", "/api/demo/slow?ms=150"]) {
-      void fetch(`http://127.0.0.1:${address.port}${route}`)
+    for (const route of ["/api/accounts", "/api/demo/slow?ms=150", "/api/demo/agent", "/api/demo/error"]) {
+      void fetch(`http://127.0.0.1:${address.port}${route}`, {
+        method: route === "/api/demo/agent" ? "POST" : "GET",
+      })
         .then(async (result) => {
-          await result.arrayBuffer();
+          const body = await result.json();
+          if (route.startsWith("/api/demo/slow")) lastSlowDelayMs = body.delayMs;
+          if (route === "/api/demo/agent") lastAgentStatus = result.status;
+          if (route === "/api/demo/error") lastServiceStatus = result.status;
           if (!result.ok) throw new Error(`HTTP ${result.status} on ${route}`);
         })
         .catch((error: unknown) => emitLog("error", "Remediation baseline traffic failed", {
@@ -244,10 +303,57 @@ app.post("/api/demo/transfer-traffic", (request, response) => {
   response.json({ active: Boolean(transferTraffic) });
 });
 
+app.get("/api/demo/simulation", (_request, response) => {
+  const available = Boolean(process.send && process.connected);
+  response.json({
+    available, ...workerStatus,
+    error: available ? workerStatus.error : "Automatic deployment is not connected.",
+    app: { lastTransferStatus, lastSlowDelayMs, lastAgentStatus, lastServiceStatus },
+    activity: simulationActivity,
+  });
+});
+
+app.post("/api/demo/simulation", (request, response) => {
+  const address = server.address();
+  const localPort = address && typeof address !== "string" ? address.port : port;
+  const hosts = [`localhost:${localPort}`, `127.0.0.1:${localPort}`];
+  if (!hosts.includes(request.headers.host ?? "") ||
+      request.headers.origin !== `http://${request.headers.host}` ||
+      request.headers["x-demo-simulation"] !== "confirmed") {
+    emitLog("warn", "Rejected simulation request from an unrecognized origin");
+    response.status(403).json({ error: "Use the simulation buttons in this local bank." });
+    return;
+  }
+  const scenario: unknown = request.body?.scenario;
+  if (!["service", "errors-400", "latency", "service-errors", "agent"].some((value) => value === scenario) ||
+      request.body?.confirmed !== true) {
+    response.status(400).json({ error: "Choose and confirm a supported simulation." });
+    return;
+  }
+  if (!process.send || !process.connected) {
+    response.status(503).json({ error: "Automatic deployment is not connected." });
+    return;
+  }
+  const id = randomBytes(16).toString("hex");
+  const timer = setTimeout(() => {
+    pendingSimulations.delete(id);
+    emitLog("error", "Simulation acknowledgement timed out");
+    response.status(504).json({ error: "Simulation acknowledgement timed out. Check status before trying again." });
+  }, 10_000);
+  pendingSimulations.set(id, { response, timer });
+  process.send({ type: "simulate", id, scenario, confirmed: true }, (error) => {
+    if (error && pendingSimulations.delete(id)) {
+      clearTimeout(timer);
+      emitLog("error", "Simulation request delivery failed", { error: error.message });
+      response.status(503).json({ error: "Could not deliver the simulation request." });
+    }
+  });
+});
+
 app.get("/api/demo/slow", async (request, response) => {
   const requestedDelay = Number(request.query.ms ?? 1_500);
   const delayMs = Number.isFinite(requestedDelay)
-    ? Math.max(100, Math.min(5_000, Math.floor(requestedDelay)))
+    ? demoDelayMs(Math.floor(requestedDelay))
     : 1_500;
   await new Promise((resolve) => setTimeout(resolve, delayMs));
   demoLatency.record(delayMs, { scenario: "slow" });
@@ -255,10 +361,14 @@ app.get("/api/demo/slow", async (request, response) => {
 });
 
 app.get("/api/demo/error", (request, response) => {
+  if (request.query.kind !== "temporary" && isDemoServiceAvailable()) {
+    response.json({ status: "ok", scenario: "service" });
+    return;
+  }
   const scenario =
     request.query.kind === "temporary" ? "temporary" : "service-unavailable";
   demoErrorCounter.add(1, { scenario });
-  response.status(503).json({
+  response.status(request.query.kind === "temporary" ? 503 : 500).json({
     error: "Simulated demo failure",
     scenario,
     message: "This endpoint intentionally returns 503 for observability demos.",
@@ -271,14 +381,25 @@ app.post("/api/demo/agent", async (_request, response, next) => {
       "demo-agent.run",
       {
         attributes: {
-          "gen_ai.operation.name": "chat",
+          "gen_ai.operation.name": "invoke_agent",
+          "gen_ai.agent.name": "northstar-assistant",
           "gen_ai.provider.name": "grafana-bank-demo",
           "gen_ai.request.model": "simulated-bank-assistant",
         },
       },
       async (span) => {
+        const startedAt = performance.now();
+        let outcome = "error";
         try {
+          const available = isAgentToolAvailable();
+          if (!available) {
+            span.setStatus({ code: SpanStatusCode.ERROR, message: "Account tool unavailable" });
+            span.addEvent("demo-agent.tool_call", { "tool.name": "list_demo_accounts", "tool.success": false });
+            emitLog("error", "Simulated agent account tool unavailable", { code_path: "src/agent-policy.ts", outcome: "error" });
+            return { error: "Simulated agent account tool unavailable. No external model was called." };
+          }
           const accounts = listAccounts(db);
+          outcome = "success";
           span.setAttribute("gen_ai.usage.input_tokens", 118);
           span.setAttribute("gen_ai.usage.output_tokens", 42);
           span.addEvent("demo-agent.tool_call", {
@@ -290,11 +411,18 @@ app.post("/api/demo/agent", async (_request, response, next) => {
             model: "simulated-bank-assistant",
           };
         } finally {
+          const attributes = {
+            "gen_ai.agent.name": "northstar-assistant",
+            "gen_ai.operation.name": "invoke_agent",
+            outcome,
+          };
+          agentToolCalls.add(1, attributes);
+          agentDuration.record((performance.now() - startedAt) / 1000, attributes);
           span.end();
         }
       },
     );
-    response.json(result);
+    response.status("error" in result ? 503 : 200).json(result);
   } catch (error) {
     next(error);
   }

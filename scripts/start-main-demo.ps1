@@ -29,7 +29,7 @@ try {
     $env:OTEL_METRIC_EXPORT_INTERVAL = '15000'
     $env:OTEL_METRIC_EXPORT_TIMEOUT = '10000'
     Write-Host 'Using the existing encrypted telemetry connection. No new token is required.'
-    Write-Host 'Presenter controls: http://localhost:3003 | Bank: http://localhost:3001'
+    Write-Host 'Northstar Bank: http://localhost:3001 (Banking and Simulation tabs)'
     & node scripts/demo-control.mjs
     $result = $LASTEXITCODE
 } finally {

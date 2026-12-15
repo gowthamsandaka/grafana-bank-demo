@@ -1,9 +1,7 @@
 import assert from "node:assert/strict";
-import { once } from "node:events";
-import { request as httpRequest } from "node:http";
 import { test } from "node:test";
-import { introduceDefect, matchesDeliberateDefect, assertResetPR, validationAccepted } from "../scripts/demo-release.mjs";
-import { createControlServer, reconcileMainStatus } from "../scripts/demo-control.mjs";
+import { introduceDefect, matchesDeliberateDefect, assertResetPR, validationAccepted, getScenario, isSimulationRequest } from "../scripts/demo-release.mjs";
+import { reconcileMainStatus } from "../scripts/demo-control.mjs";
 
 test("successful main sync clears a recovered polling error but preserves action and new-release errors", () => {
   const state = {
@@ -75,32 +73,31 @@ test("a failing release is accepted only for the exact expected deliberately mer
   assert.equal(validationAccepted({ ...withPolicyTest, output: withPolicyTest.output.replaceAll("isTransferAvailable allows only positive amounts", "unrelated test") }, true), false);
 });
 
-test("local presenter mutations require a same-origin approval token and valid JSON", async (t) => {
-  const actions = [];
-  const server = createControlServer({
-    token: "test-token", html: "<h1>Local demo</h1>",
-    getStatus: async () => ({ branch: "main" }),
-    onAction: async (route, body) => actions.push({ route, body }),
-  });
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  t.after(() => new Promise((resolve) => { server.closeAllConnections(); server.close(resolve); }));
-  const url = `http://127.0.0.1:${server.address().port}`;
-  const send = (headers = {}, body = "{}") => new Promise((resolve, reject) => {
-    const request = httpRequest(`${url}/api/reset`, {
-      method: "POST",
-      headers: { host: "localhost:3003", "content-type": "application/json", ...headers },
-    }, (response) => {
-      response.resume();
-      response.once("end", () => resolve({ status: response.statusCode }));
-    });
-    request.once("error", reject);
-    request.end(body);
-  });
-  assert.equal((await send()).status, 403);
-  assert.equal((await send({ "x-demo-control": "test-token", origin: "https://example.com" })).status, 403);
-  assert.equal((await send({ "x-demo-control": "test-token" }, "{bad")).status, 400);
-  assert.equal(actions.length, 0);
-  assert.equal((await send({ "x-demo-control": "test-token", origin: "http://localhost:3003" })).status, 200);
-  assert.deepEqual(actions, [{ route: "/api/reset", body: {} }]);
+test("each simulation rejects unrelated changes and failures from another scenario", () => {
+  assert.equal(validationAccepted({ code: 0, output: "# fail 0\n" }, true), false);
+  assert.equal(validationAccepted({ code: 0, output: "# fail 0\n" }, false), true);
+  for (const [id, assertion] of [["latency", "2500 !== 100"], ["agent", "503 !== 200"], ["errors-400", "400 !== 201"], ["service-errors", "500 !== 200"]]) {
+    const scenario = getScenario(id);
+    const source = `export function policy() {\n  ${scenario.healthy}\n}\n`;
+    const broken = introduceDefect(source, id);
+    assert.equal(matchesDeliberateDefect(source, broken, id), true);
+    assert.equal(matchesDeliberateDefect(source, broken + "// extra\n", id), false);
+    assert.throws(() => introduceDefect(broken, id), /expected healthy/);
+    const result = { code: 1, output: `not ok 1 - ${scenario.requiredTest}\n  ${assertion}\n# fail 1\n` };
+    assert.equal(validationAccepted(result, true, id), true);
+    assert.equal(validationAccepted(result, false, id), false);
+    assert.equal(validationAccepted(result, true, id === "agent" ? "latency" : "agent"), false);
+  }
+  assert.throws(() => getScenario("toString"), /Unknown simulation/);
+});
+
+test("parent accepts only confirmed known simulation IPC messages", () => {
+  const message = { type: "simulate", id: "a".repeat(32), scenario: "service", confirmed: true };
+  for (const scenario of ["service", "errors-400", "latency", "service-errors", "agent"]) {
+    assert.equal(isSimulationRequest({ ...message, scenario }), true);
+  }
+  for (const invalid of [null, [], {}, { ...message, confirmed: false }, { ...message, id: "../bad" },
+    { ...message, scenario: "toString" }, { ...message, type: "deploy" }]) {
+    assert.equal(isSimulationRequest(invalid), false);
+  }
 });

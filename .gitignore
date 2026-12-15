@@ -1,6 +1,7 @@
 node_modules/
 .secrets/
 .main-demo/
+.tsupgrader/
 dist/
 web-dist/
 .env

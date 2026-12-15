@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 
 const serverFile = fileURLToPath(new URL("../dist/server.js", import.meta.url));
 
-async function startApp(t, envFile = "") {
+async function startApp(t, envFile = "", onMessage) {
   const directory = await mkdtemp(path.join(tmpdir(), "grafana-bank-test-"));
   await writeFile(path.join(directory, ".env"), `PORT=0\nDATABASE_PATH=:memory:\n${envFile}`);
   const env = Object.fromEntries(
@@ -22,8 +22,9 @@ async function startApp(t, envFile = "") {
   const child = spawn(process.execPath, ["--env-file-if-exists=.env", serverFile], {
     cwd: directory,
     env,
-    stdio: ["ignore", "pipe", "pipe"],
+    stdio: ["ignore", "pipe", "pipe", ...(onMessage ? ["ipc"] : [])],
   });
+  if (onMessage) child.on("message", (message) => onMessage(message, child));
   let output = "";
   let errors = "";
   child.stdout.setEncoding("utf8").on("data", (chunk) => { output += chunk; });
@@ -38,7 +39,7 @@ async function startApp(t, envFile = "") {
   const startup = output.split("\n").filter(Boolean).map((line) => JSON.parse(line))
     .find((record) => record.message === "Grafana Bank demo started");
   assert.ok(startup, `App failed to start: ${errors}`);
-  return { url: `http://127.0.0.1:${startup.port}`, startup };
+  return { url: `http://127.0.0.1:${startup.port}`, startup, child };
 }
 
 async function waitFor(condition) {
@@ -54,6 +55,9 @@ test("loads local settings and serves the bank without cloud credentials", async
   assert.equal(startup.telemetryExport, "disabled");
   const response = await fetch(`${url}/api/health`);
   assert.deepEqual(await response.json(), { status: "ok", service: "grafana-bank" });
+  const simulation = await fetch(`${url}/api/demo/simulation`);
+  assert.equal(simulation.status, 200);
+  assert.equal((await simulation.json()).available, false);
 });
 
 test("transfer traffic control validates input and can start and stop", async (t) => {
@@ -124,6 +128,58 @@ test("posts a valid transfer and updates both account balances", async (t) => {
   );
 });
 
+test("normal demo requests respect the requested healthy delay", async (t) => {
+  const { url } = await startApp(t);
+  const started = performance.now();
+  const response = await fetch(`${url}/api/demo/slow?ms=100`);
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).delayMs, 100);
+  assert.ok(performance.now() - started >= 80, "The endpoint must actually delay the request");
+});
+
+test("simulated agent completes its account tool successfully", async (t) => {
+  const { url } = await startApp(t);
+  const response = await fetch(`${url}/api/demo/agent`, { method: "POST" });
+  assert.equal(response.status, 200);
+  assert.match((await response.json()).answer, /No external AI model was called/);
+});
+
+test("demo service is normally available", async (t) => {
+  const { url } = await startApp(t);
+  assert.equal((await fetch(`${url}/api/demo/error`)).status, 200);
+});
+
+test("bank simulation requires local confirmation and communicates only with its parent process", async (t) => {
+  const requests = [];
+  let reject = false;
+  const { url, child } = await startApp(t, "", (message, worker) => {
+    requests.push(message);
+    worker.send({ type: "simulation-result", id: message.id,
+      ...(reject ? { error: "Another simulation is active" } : { accepted: true }) });
+  });
+  const send = (headers = {}, body = '{"scenario":"service","confirmed":true}') => fetch(`${url}/api/demo/simulation`, {
+    method: "POST", headers: { "content-type": "application/json", ...headers }, body,
+  });
+  assert.equal((await send()).status, 403);
+  assert.equal((await send({ origin: "https://example.com", "x-demo-simulation": "confirmed" })).status, 403);
+  assert.equal(requests.length, 0);
+  assert.equal((await send({ origin: url, "x-demo-simulation": "confirmed" }, '{"scenario":"unknown","confirmed":true}')).status, 400);
+  child.send({ type: "demo-status", status: { busy: false, pendingSimulation: false, error: null } });
+  const result = await send({ origin: url, "x-demo-simulation": "confirmed" });
+  assert.equal(result.status, 200);
+  assert.deepEqual(await result.json(), { accepted: true });
+  assert.equal(requests.length, 1);
+  assert.match(requests[0].id, /^[a-f0-9]{32}$/);
+  assert.deepEqual({ ...requests[0], id: null }, { type: "simulate", id: null, scenario: "service", confirmed: true });
+  reject = true;
+  const rejected = await send({ origin: url, "x-demo-simulation": "confirmed" });
+  assert.equal(rejected.status, 409);
+  assert.deepEqual(await rejected.json(), { error: "Another simulation is active" });
+  const status = await (await fetch(`${url}/api/demo/simulation`)).json();
+  assert.equal(status.available, true);
+  assert.equal(status.busy, false);
+});
+
 test("exports bank actions as OTLP request traces, metrics, and correlated logs", async (t) => {
   const received = [];
   const collector = createServer(async (request, response) => {
@@ -149,16 +205,38 @@ test("exports bank actions as OTLP request traces, metrics, and correlated logs"
     "OTEL_METRIC_EXPORT_INTERVAL=100",
     "OTEL_METRIC_EXPORT_TIMEOUT=100",
   ].join("\n"));
-  assert.equal((await fetch(`${url}/api/demo/error`)).status, 503);
-  assert.equal((await fetch(`${url}/api/demo/agent`, { method: "POST" })).status, 200);
+  assert.equal((await fetch(`${url}/api/demo/error?kind=temporary`)).status, 503);
+  const observed = [];
+  for (const [route, init] of [
+    ["/api/transfers", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ fromAccountId: "acct-demo-1001", toAccountId: "acct-demo-1002", amountCents: 1 }),
+    }],
+    ["/api/demo/slow?ms=100", undefined],
+    ["/api/demo/error", undefined],
+    ["/api/demo/agent", { method: "POST" }],
+  ]) {
+    const response = await fetch(`${url}${route}`, init);
+    await response.arrayBuffer();
+    observed.push({ route: route.split("?")[0], status: response.status });
+  }
+  const exportedMetrics = () => received.flatMap(({ body }) => body.resourceMetrics ?? [])
+    .flatMap(({ scopeMetrics }) => scopeMetrics.flatMap(({ metrics }) => metrics));
+  await waitFor(() => observed.every(({ route, status }) => exportedMetrics()
+    .filter(({ name }) => name === "http_server_requests_total")
+    .flatMap(({ sum }) => sum.dataPoints)
+    .some(({ attributes }) => attributes.some(({ key, value }) => key === "route" && value.stringValue === route) &&
+      attributes.some(({ key, value }) => key === "status_code" && String(value.intValue) === String(status)))));
+  const activity = (await (await fetch(`${url}/api/demo/simulation`)).json()).activity;
+  assert.ok(observed.every(({ route, status }) => activity.some((event) =>
+    event.operation.endsWith(route) && event.status === status && event.durationMs >= 0)));
   await waitFor(() => ["/v1/traces", "/v1/metrics", "/v1/logs"]
     .every((endpoint) => received.some(({ url }) => url === endpoint)));
   const resources = received.flatMap(({ body }) => body.resourceSpans ?? []);
   const spans = resources.flatMap(({ scopeSpans }) => scopeSpans.flatMap(({ spans }) => spans));
   const logs = received.flatMap(({ body }) => body.resourceLogs ?? [])
     .flatMap(({ scopeLogs }) => scopeLogs.flatMap(({ logRecords }) => logRecords));
-  const metrics = received.flatMap(({ body }) => body.resourceMetrics ?? [])
-    .flatMap(({ scopeMetrics }) => scopeMetrics.flatMap(({ metrics }) => metrics));
+  const metrics = exportedMetrics();
   const errorSpan = spans.find(({ name }) => name === "GET /api/demo/error");
   assert.ok(errorSpan);
   assert.equal(errorSpan.kind, 2);

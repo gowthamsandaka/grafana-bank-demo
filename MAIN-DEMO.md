@@ -1,154 +1,116 @@
-# Northstar Bank: one main branch, repeatable audiences
+# Northstar Bank: repeatable in-app simulations
 
-## The story
+## What the audience sees
 
-GitHub **main** is the deployed application's source. The controller checks main every
-15 seconds, builds a clean checkout of its exact commit, validates it, and restarts the
-bank. The app, controller and telemetry all identify that commit. There are no audience
-branches in this flow.
+Use the bank at http://localhost:3001. Open its **Simulation** tab:
 
-The app and deployer run locally for this demonstration, but the code comes from GitHub
-main. This is a local deployment of a fictional bank, not a hosted production service.
+- **Simulate 503 Errors**: real valid transfers repeatedly return HTTP 503.
+- **Simulate 400 Errors**: valid transfers are incorrectly rejected with HTTP 400.
+- **Simulate High Latency**: normal slow-route requests repeatedly take 2.5 seconds.
+- **Simulate Service Errors**: recurring demo-service requests return HTTP 500.
+- **Simulate AI Agent Issues**: the simulated account tool repeatedly fails with
+  HTTP 503 and records failed agent operations. No external model or API key is used.
 
-## Start once
+There is no branch/commit banner, copied repair prompt, or separate presenter workflow.
+Git identity remains available in backend telemetry for investigation.
 
-In a PowerShell 7 terminal in this folder:
+## Each presentation
+
+1. Start with **Normal operation** in the bank and **All clear** in the Watcher.
+2. Click one simulation button and confirm the deliberate change to the fictional demo.
+   The background worker validates a narrowly defined one-file source regression,
+   creates its blob, tree and labelled commit through the GitHub API, advances demo
+   main without force, and deploys it. No manual Git steps or prepared PR are needed.
+   Concurrent main changes and branch protection are not bypassed.
+   Do not click repeatedly while it is applying. Errors are shown explicitly.
+3. Wait for the bank's live simulation status to show the actual failure or latency.
+   Recurring traffic continues after deployment; this is not a one-off synthetic click.
+4. Open the scenario's Grafana **Watch**, wait for detection or use **Run now**, then open
+   the fresh finding's **Investigation**. Do not reuse an old incident as new evidence.
+5. Examine the evidence. Ask Grafana Assistant in ordinary words, for example:
+   **"Fix this issue and open a PR against main."**
+   Its personal Northstar workflow rule supplies repository and repair conventions
+   behind the scenes. No technical prompt needs to be copied during screen sharing.
+6. Review the proposed fix and approve PR publication. If the Investigation already
+   prepared a fix, use **Review / Create PR** rather than creating a duplicate.
+7. Review the new repair PR, tests and Grafana Change review. A human merges it.
+8. The background service validates and deploys the new main automatically. Verify
+   normal operation in the bank and its real request activity, then **All clear** after old failures leave
+   its observation window.
+9. Choose the same simulation or another one for the next presentation. Each cycle
+   creates fresh telemetry and PRs. Only one code regression is introduced at a time.
+
+## Background setup
+
+In PowerShell 7, from this folder:
 
 ```powershell
 .\scripts\start-main-demo.ps1
 ```
 
-It reuses the saved encrypted telemetry token. Do not copy tokens into GitHub.
-Only one bank should run on port 3001. Stop the old audience demo before using this flow.
+The existing encrypted telemetry credential is reused, never sent to GitHub.
+The background worker must keep running, but has no HTTP listener or page.
+Only the existing bank listens on port 3001. There is no port 3003/3030 application.
+The bank communicates privately with its parent process over Node IPC; simulation
+POSTs require the local bank origin, confirmation and a custom request header.
+Keep this computer available. The worker uses the existing authenticated GitHub
+connection; missing permissions are errors, never bypassed.
 
-- **Bank:** http://localhost:3001
-- **Presenter controls:** http://localhost:3003
-- **Source:** https://github.com/gowthamsandaka/grafana-bank-demo/tree/main
-- **Watcher:** Northstar Bank health in the personal Grafana stack.
+Grafana Assistant uses its own **Grafana Cloud** managed sandbox, not an external
+coding-agent handoff. Its repository GitHub connection needs Read Access, Open Pull
+Requests and Change review. This public repository uses **Ask before publishing**:
+Grafana requires a **Create PR** approval; automatic publication is private-repository
+only. Human merge approval remains separate.
 
-The controller refuses to stop an unmanaged application. It must remain running for
-automatic deployment after merges. It does not create GitHub self-hosted runners or
-send local ingestion credentials to GitHub Actions.
+The sandbox's default image does not include Node/npm. After merging setup, refresh
+this repository's managed-sandbox environment to build [.grafana/Dockerfile](.grafana/Dockerfile).
+It extends Grafana's supplied image with Node/npm while preserving its existing
+tools. Verify a successful image build and actual test execution; do not infer them
+from a green static change review.
 
-## Before the first audience
+## What is real, and what is deliberately simulated
 
-1. The setup PR must be reviewed and merged into main.
-2. Start the controller and wait for **Deployed commit** to match **GitHub main**.
-3. Confirm **Live transfer response: HTTP 201**. Real alternating one-cent transfers
-   run every five seconds and remain active across deployments.
-4. Confirm the Northstar Watcher is clear. If it is paused, use Run now or explicitly
-   resume its existing five-minute schedule. A configured cadence is not proof it is active.
+- This is a local deployment of a fictional bank from GitHub main, not hosted production.
+- Clicking a confirmed simulation really changes demo source on main. It automatically
+  publishes a clearly labelled deliberate-regression commit. This permission does
+  not authorize automatic repair merges or changes to any other repository.
+- Real requests, delays, failed tool operations, metrics, logs and traces expose the
+  deployed code behavior. The repair must fix the source, not turn off traffic or alerts.
+- The exact one-file regression, recorded commit identity and known failing assertions are
+  checked before deploying a deliberately broken version. Other failing releases are
+  rejected. The deliberate commit's CI is honestly red; branch protection is never bypassed.
+- Main is polled every 15 seconds. Investigation, CI and deployment take variable time.
+  Configure one Watch for each scenario. Five-minute scanning is not one-minute
+  detection. Observation windows also affect detection and recovery. The 400 Watch
+  must explicitly monitor HTTP 400; a 5xx Watch cannot detect that scenario.
+- Human-reviewed repair PRs and deployment verification are realistic SDLC steps.
+  Deliberately publishing known-broken code with narrowly accepted test failures is demo-only.
+- Assistant rules guide behavior but cannot guarantee arbitrary wording produces an
+  identical result. Use the fresh Investigation as context and verify the actual PR.
+- If an Assistant repair changes the policy contract or adds further failing assertions
+  for the next reset, the guard stops for review; it does not accept arbitrary failures.
+- Temporary GitHub polling failures do not stop the bank. Recovered polling errors
+  clear only after current main is verified; action and rejected-release errors remain visible.
+- Pause Watcher scanning between presentations when not needed to avoid ongoing usage.
 
-## Show / say: each presentation
+## Source contracts for investigations
 
-### 1. Introduce the production-like issue
+The deployed `service_version` identifies the exact source to investigate. Repairs
+must preserve these healthy policy contracts and their callers so the next simulation
+can reproduce the same defect. Do not change the simulation engine to mask a fault.
 
-**Show:** Presenter controls → **Prepare production-issue PR**.
-Open the generated reset PR's diff. It changes exactly one transfer-availability predicate.
-Only after reviewing it, click **Approve and merge this deliberate demo defect** and accept
-the confirmation. This merges into main normally; it does not bypass branch protection.
+| Scenario | Source | Healthy behavior |
+| --- | --- | --- |
+| Transfer 503 | [transfer-policy](src/transfer-policy.ts) | Positive transfer amounts are available |
+| Transfer 400 | [transfer-limit](src/transfer-limit.ts) | Ceiling is `Number.MAX_SAFE_INTEGER` |
+| Latency | [latency-policy](src/latency-policy.ts) | Minimum requested delay is 100 ms, not 2500 ms |
+| Service 500 | [service-policy](src/service-policy.ts) | Demo service is available |
+| Agent failure | [agent-policy](src/agent-policy.ts) | Simulated account tool is available |
 
-**Say:**
+`GET /api/demo/error?kind=temporary` retains the existing one-shot HTTP 503 action.
+The default service route is healthy HTTP 200 until its policy is broken. Banking
+balances and ledger entries are never fabricated to display failed requests.
 
-> "Our running application comes from GitHub main. I am deliberately introducing a small
-> regression into this fictional demo repository. After it is merged and deployed,
-> real valid transfer requests will fail. This is not a switch that fakes an error response."
-
-The reset PR's valid-transfer test is expected to fail, along with the focused policy
-unit test added by Grafana Assistant when present. The deployer accepts only these known
-failures, with their expected assertion errors, when this exact reset PR was merged and
-only the expected source file changed. Other failing releases are rejected. GitHub CI remains honestly red for the
-intentional regression; it is not disguised as a passing release.
-
-Wait for the deployed SHA to change and the live transfer response to become **HTTP 503**.
-
-### 2. Watcher detects
-
-**Show:** Northstar Bank health → Run now, then its fresh POST /api/transfers finding.
-
-**Say:**
-
-> "The Watcher detects failed transfers in the service telemetry. The running commit is
-> attached to the logs and traces, so we can connect the observation to the deployed code."
-
-The existing transfer check uses its own window, previously five minutes; it is not the
-separate two-minute intentional `/api/demo/error` check. Use its actual current calibration.
-Do not promise a one-minute schedule: the observed minimum schedule is five minutes.
-
-### 3. Investigate
-
-**Show:** The new transfer finding's Investigation. If it does not launch automatically,
-click Investigate. Allow the investigation to query the fresh incident interval.
-
-**Say:**
-
-> "The Investigation checks metrics, logs and other available evidence to explain why
-> transfers are failing. It can identify the deployed version and inspect the connected
-> GitHub repository. We review its evidence before asking for a code change."
-
-Do not reuse the previous synthetic `/api/demo/error` investigation as if it diagnosed this
-source-code regression.
-
-### 4. Grafana Assistant creates the repair PR
-
-**Show:** Copy the current prompt from presenter controls into that Investigation's
-Grafana Assistant conversation. It names the repository, main and actual deployed SHA.
-Approve publishing when Grafana asks.
-
-The Assistant can also proactively prepare the fix during an Investigation. If it has
-already done so, open **Review** / **Proposed changes**, inspect the diff, and click
-**Create PR**. Do not send the same repair request again or create a duplicate PR.
-
-**Say:**
-
-> "I am asking Grafana Assistant itself to fix the confirmed cause and open a PR targeting
-> main. It should preserve the workload and observability, run the tests and explain its
-> change. It must not silence an alert or remove a test just to make the symptoms disappear."
-
-The fix branch is an ordinary temporary PR branch. The deployed code and PR target remain
-main. The controller never authors the repair; only the deliberate reset is scripted.
-
-### 5. Change review, human merge and deployment
-
-**Show:** The actual new fix PR, its diff, GitHub validation and Grafana Change review.
-Review the evidence, then merge the PR in GitHub when satisfied.
-
-**Say:**
-
-> "Change review examines the proposed change. I still review and merge it. After the merge,
-> the deployer picks up main, runs the checks and starts that exact code version."
-
-The controller does not auto-merge repair PRs. It validates and deploys a new main commit
-only after it has already been merged. If validation fails, it reports the error and keeps
-the previous process running whenever possible.
-
-Wait for main and deployed SHA to match and for live transfers to return **HTTP 201**.
-Then run the Watcher after old failures leave its actual observation window and verify
-All clear. A merge or successful build alone is not proof of recovery.
-
-## Second audience, later that day or another day
-
-Leave main fixed after the first presentation. Before or during the next presentation,
-use **Prepare production-issue PR** again. It creates a fresh, labelled reset PR against
-the latest healthy main. Review and approve it, let main deploy, then repeat detection,
-investigation, Grafana-authored repair PR, Change review, merge and recovery.
-
-You do not reset Git history, force-push, undo an audience branch or reuse an old repair PR.
-Every presentation has new telemetry, a new reset PR and a new Assistant repair PR.
-
-## Important limits
-
-- Review and merge only in `gowthamsandaka/grafana-bank-demo`, never an enterprise repo.
-- If rules block the deliberately broken reset PR, stop and decide on an approved demo
-  policy; the controller does not use administrator bypass.
-- Keep the controller folder stable during a presentation. New main application commits
-  deploy automatically; changes to the controller itself require a reviewed restart.
-- The UI displays errors explicitly. Retry deployment only after reviewing the failure.
-- A temporary GitHub connectivity failure does not stop the running bank. Once main
-  can be checked again, a recovered polling error clears automatically if the deployed
-  commit is still current. Explicit action errors and rejected new releases remain visible.
-- Investigation, PR creation, CI, deployment and Watcher recovery take variable time.
-  Use clearly labelled prior results as a fallback, not as pretend live output.
-- The controlled reset recognizes the known policy predicate and its two focused
-  regression tests. If later changes alter that contract, it stops for review instead
-  of treating unrelated test failures as an approved demo defect.
+Local tests/builds are not proof of a complete Grafana repair cycle. Verify actual
+ingestion, each saved Watch, fresh Investigation, Assistant-authored PR, approved
+merge, recovery and re-simulation separately before presenting them as tested.
