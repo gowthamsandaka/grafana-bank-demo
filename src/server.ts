@@ -185,8 +185,6 @@ if (process.env.DEMO_BASELINE !== "off") {
       void fetch(`http://127.0.0.1:${address.port}${route}`)
         .then(async (result) => {
           await result.arrayBuffer();
-          lastTransferStatus = result.status;
-          lastTransferAt = new Date().toISOString();
           if (!result.ok) throw new Error(`HTTP ${result.status} on ${route}`);
         })
         .catch((error: unknown) => emitLog("error", "Remediation baseline traffic failed", {
@@ -212,6 +210,8 @@ async function sendDemoTransfer(): Promise<void> {
       }),
     });
     await result.arrayBuffer();
+    lastTransferStatus = result.status;
+    lastTransferAt = new Date().toISOString();
     emitLog(result.ok ? "info" : "warn", "Remediation demo transfer completed", {
       status_code: result.status,
     });

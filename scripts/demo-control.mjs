@@ -157,7 +157,7 @@ async function main() {
           intentionalReset = changed === policyPath && after.trim() === introduceDefect(before).trim();
         }
       }
-      const validation = await command(process.execPath, ["--test", "--test-reporter=tap"], release);
+      const validation = await command(process.execPath, ["--test", "--test-reporter=tap", "test/*.test.mjs"], release);
       if (!validationAccepted(validation, intentionalReset)) {
         throw new Error(`Tests failed; the previous deployment remains selected. ${validation.output.slice(-3000)}`);
       }

@@ -79,6 +79,20 @@ test("deployment identity reports the supplied commit rather than an assumed loc
   assert.equal(deployment.branch, "main");
   assert.equal(deployment.repository, "gowthamsandaka/grafana-bank-demo");
   assert.equal(deployment.lastTransferStatus, null);
+  const transfer = await fetch(`${url}/api/transfers`, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ fromAccountId: "acct-demo-1001", toAccountId: "acct-demo-1002",
+      amountCents: 1, note: "Deployment identity verification" }),
+  });
+  await fetch(`${url}/api/demo/transfer-traffic`, {
+    method: "POST", headers: { "content-type": "application/json" }, body: '{"active":true}',
+  });
+  let latest = deployment;
+  for (let attempt = 0; attempt < 50 && latest.lastTransferStatus === null; attempt++) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    latest = await (await fetch(`${url}/api/demo/deployment`)).json();
+  }
+  assert.equal(latest.lastTransferStatus, transfer.status);
 });
 
 test("posts a valid transfer and updates both account balances", async (t) => {
