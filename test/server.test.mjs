@@ -56,6 +56,21 @@ test("loads local settings and serves the bank without cloud credentials", async
   assert.deepEqual(await response.json(), { status: "ok", service: "grafana-bank" });
 });
 
+test("transfer traffic control validates input and can start and stop", async (t) => {
+  const { url } = await startApp(t);
+  const route = `${url}/api/demo/transfer-traffic`;
+  assert.deepEqual(await (await fetch(route)).json(), { active: false });
+  const update = (active) => fetch(route, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ active }),
+  });
+  assert.equal((await update("false")).status, 400);
+  assert.deepEqual(await (await update(true)).json(), { active: true });
+  assert.deepEqual(await (await update(true)).json(), { active: true });
+  assert.deepEqual(await (await update(false)).json(), { active: false });
+  assert.deepEqual(await (await fetch(route)).json(), { active: false });
+});
+
 test("posts a valid transfer and updates both account balances", async (t) => {
   const { url } = await startApp(t);
   const before = await (await fetch(`${url}/api/accounts`)).json();

@@ -49,6 +49,7 @@ export function App() {
   const [note, setNote] = useState("Demo transfer");
   const [notice, setNotice] = useState<Notice>(null);
   const [busy, setBusy] = useState(false);
+  const [transferTraffic, setTransferTraffic] = useState<boolean | null>(null);
 
   const totalBalance = useMemo(
     () => accounts.reduce((total, account) => total + account.balanceCents, 0),
@@ -56,12 +57,14 @@ export function App() {
   );
 
   async function refresh(): Promise<void> {
-    const [accountData, transactionData] = await Promise.all([
+    const [accountData, transactionData, traffic] = await Promise.all([
       api<Account[]>("/api/accounts"),
       api<Transaction[]>("/api/transactions"),
+      api<{ active: boolean }>("/api/demo/transfer-traffic"),
     ]);
     setAccounts(accountData);
     setTransactions(transactionData);
+    setTransferTraffic(traffic.active);
     setSelectedAccount((current) => current || accountData[0]?.id || "");
     setToAccount((current) =>
       current || accountData.find((account) => account.id !== accountData[0]?.id)?.id || "",
@@ -265,6 +268,15 @@ export function App() {
           <span className="lab-spark">✳</span>
         </div>
         <div className="lab-actions">
+          <button className="lab-action" disabled={busy || transferTraffic === null} onClick={() => void runAction(async () => {
+            const result = await api<{ active: boolean }>("/api/demo/transfer-traffic", {
+              method: "POST", body: JSON.stringify({ active: !transferTraffic }),
+            });
+            setTransferTraffic(result.active);
+            return result.active
+              ? "Valid transfers are sent every five seconds. Errors reflect the running code, not an injected response."
+              : "Transfer traffic stopped. This does not fix a code defect.";
+          })}><span><strong>Transfer demo traffic: {transferTraffic === null ? "Loading" : transferTraffic ? "ON" : "OFF"}</strong><small>Valid one-cent transfers expose the code bug; the PR fixes it.</small></span></button>
           <button className="lab-action" disabled={busy} onClick={() => void runAction(async () => {
             const result = await api<{ generated: number }>("/api/demo/activity", { method: "POST" });
             return `Generated ${result.generated} fictional transactions.`;

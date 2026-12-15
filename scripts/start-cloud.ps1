@@ -1,5 +1,11 @@
+param(
+    [string]$AppDirectory = (Split-Path $PSScriptRoot -Parent),
+    [string]$SavedTokenFile = (Join-Path $PSScriptRoot '..\.secrets\telemetry-token.dpapi')
+)
 $ErrorActionPreference = 'Stop'
-Set-Location (Split-Path $PSScriptRoot -Parent)
+$AppDirectory = (Resolve-Path -LiteralPath $AppDirectory).Path
+$SavedTokenFile = (Resolve-Path -LiteralPath $SavedTokenFile).Path
+Set-Location $AppDirectory
 $port = if ([string]::IsNullOrWhiteSpace($env:PORT)) { '3001' } else { $env:PORT }
 
 $names = @(
@@ -15,7 +21,8 @@ foreach ($name in $names) {
 
 Write-Host 'Connect Grafana Bank to breezychinchilla635.grafana.net'
 Write-Host 'Use a dedicated telemetry-write token from that stack, not a login password.'
-$token = Read-Host 'Paste the ingestion token (hidden; not saved)' -AsSecureString
+$token = ConvertTo-SecureString -String (Get-Content -LiteralPath $SavedTokenFile -Raw).Trim()
+Write-Host 'Using the existing Windows-encrypted ingestion token; no new token is requested.'
 if ($token.Length -eq 0) {
     throw 'An ingestion token is required. No connection was started.'
 }

@@ -156,6 +156,57 @@ app.post("/api/demo/activity", (_request, response, next) => {
   }
 });
 
+let transferTraffic: NodeJS.Timeout | undefined;
+let nextTransferForward = true;
+
+async function sendDemoTransfer(): Promise<void> {
+  const address = server.address();
+  if (!address || typeof address === "string") return;
+  const from = nextTransferForward ? "acct-demo-1001" : "acct-demo-1002";
+  const to = nextTransferForward ? "acct-demo-1002" : "acct-demo-1001";
+  nextTransferForward = !nextTransferForward;
+  try {
+    const result = await fetch(`http://127.0.0.1:${address.port}/api/transfers`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        fromAccountId: from, toAccountId: to, amountCents: 1,
+        note: "Repeatable remediation demo traffic",
+      }),
+    });
+    await result.arrayBuffer();
+    emitLog(result.ok ? "info" : "warn", "Remediation demo transfer completed", {
+      status_code: result.status,
+    });
+  } catch (error) {
+    emitLog("error", "Remediation demo traffic failed", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
+app.get("/api/demo/transfer-traffic", (_request, response) => {
+  response.json({ active: Boolean(transferTraffic) });
+});
+
+app.post("/api/demo/transfer-traffic", (request, response) => {
+  if (typeof request.body?.active !== "boolean") {
+    response.status(400).json({ error: "active must be a boolean" });
+    return;
+  }
+  if (request.body.active && !transferTraffic) {
+    void sendDemoTransfer();
+    transferTraffic = setInterval(() => void sendDemoTransfer(), 5_000);
+    transferTraffic.unref();
+    emitLog("info", "Remediation demo transfer traffic started");
+  } else if (!request.body.active && transferTraffic) {
+    clearInterval(transferTraffic);
+    transferTraffic = undefined;
+    emitLog("info", "Remediation demo transfer traffic stopped");
+  }
+  response.json({ active: Boolean(transferTraffic) });
+});
+
 app.get("/api/demo/slow", async (request, response) => {
   const requestedDelay = Number(request.query.ms ?? 1_500);
   const delayMs = Number.isFinite(requestedDelay)
