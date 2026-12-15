@@ -134,6 +134,19 @@ async function main() {
     "number,state,baseRefName,headRefName,headRefOid,mergeCommit,url",
   ]));
 
+  async function validateCheckout(release, intentionalReset, scenario) {
+    let build = await command(process.execPath, [npmCli, "run", "build"], release);
+    if (build.code !== 0 && !existsSync(path.join(release, "node_modules"))) {
+      await checked(process.execPath, [npmCli, "ci"], release);
+      build = await command(process.execPath, [npmCli, "run", "build"], release);
+    }
+    if (build.code !== 0) throw new Error(`Build failed: ${build.output.slice(-3000)}`);
+    const validation = await command(process.execPath, ["--test", "--test-reporter=tap", "test/*.test.mjs"], release);
+    if (!validationAccepted(validation, intentionalReset, scenario)) {
+      throw new Error(`Tests failed; refusing this release. ${validation.output.slice(-3000)}`);
+    }
+  }
+
   async function deploy() {
     const sha = await fetchMain();
     if (reconcileMainStatus(state, sha, backgroundFailure)) {
@@ -156,12 +169,6 @@ async function main() {
       if (!existsSync(path.join(release, policyPath))) {
         throw new Error("The main-based setup PR must be reviewed and merged before deployment.");
       }
-      let build = await command(process.execPath, [npmCli, "run", "build"], release);
-      if (build.code !== 0 && !existsSync(path.join(release, "node_modules"))) {
-        await checked(process.execPath, [npmCli, "ci"], release);
-        build = await command(process.execPath, [npmCli, "run", "build"], release);
-      }
-      if (build.code !== 0) throw new Error(`Build failed: ${build.output.slice(-3000)}`);
       let intentionalReset = false;
       const scenario = state.reset?.scenario ?? "service";
       if (state.reset) {
@@ -174,10 +181,7 @@ async function main() {
           intentionalReset = changed === definition.path && matchesDeliberateDefect(before, after, scenario);
         }
       }
-      const validation = await command(process.execPath, ["--test", "--test-reporter=tap", "test/*.test.mjs"], release);
-      if (!validationAccepted(validation, intentionalReset, scenario)) {
-        throw new Error(`Tests failed; the previous deployment remains selected. ${validation.output.slice(-3000)}`);
-      }
+      await validateCheckout(release, intentionalReset, scenario);
       if (await fetchMain() !== sha) throw new Error("Main advanced during validation. Retry deployment of the new head.");
       if (!bank) {
         try {
@@ -271,7 +275,7 @@ async function main() {
     await checked("git", ["add", "--", definition.path], worktree);
     await checked("git", [
       "commit", "-m", `Demo reset: reproduce ${definition.name}`,
-      "-m", "Intentional defect in a fictional demo. Valid transfers will return 503 after this is merged and deployed.",
+      "-m", `Intentional ${definition.name} defect in a fictional demo. The confirmed simulation continues until its source is repaired.`,
       "-m", "Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>",
     ], worktree);
     const head = await checked("git", ["rev-parse", "HEAD"], worktree);
@@ -307,6 +311,10 @@ async function main() {
         if (busy) throw new Error("A simulation or deployment is already running.");
         void exclusive(async () => {
           await createReset(input.scenario);
+          state.phase = "Validating the confirmed simulation before merge";
+          const checkout = path.join(stateDir, "resets", state.reset.branch.slice("demo/reset-".length));
+          await validateCheckout(checkout, true, input.scenario);
+          if (await fetchMain() !== state.reset.before) throw new Error("Main advanced during simulation preparation. Review the unmerged simulation PR.");
           assertResetPR(await readPR(state.reset.number), state.reset);
           state.phase = "Introducing confirmed simulation";
           await checked("gh", ["pr", "merge", String(state.reset.number), "--repo", repository, "--merge",
