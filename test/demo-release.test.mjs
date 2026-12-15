@@ -1,7 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { introduceDefect, matchesDeliberateDefect, assertResetPR, validationAccepted, getScenario, isSimulationRequest } from "../scripts/demo-release.mjs";
-import { reconcileMainStatus } from "../scripts/demo-control.mjs";
+import { deploymentRetryPending, reconcileMainStatus } from "../scripts/demo-control.mjs";
+
+test("a failed deployment retries after cooldown without blocking a newer main", () => {
+  const failure = { commit: "failed", retryAt: 60_000 };
+  assert.equal(deploymentRetryPending(failure, "failed", 59_999), true);
+  assert.equal(deploymentRetryPending(failure, "failed", 60_000), false);
+  assert.equal(deploymentRetryPending(failure, "failed", 60_001), false);
+  assert.equal(deploymentRetryPending(failure, "new", 1), false);
+  assert.equal(deploymentRetryPending(null, "new", 1), false);
+});
 
 test("successful main sync clears a recovered polling error but preserves action and new-release errors", () => {
   const state = {

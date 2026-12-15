@@ -91,6 +91,9 @@ from a green static change review.
   for the next reset, the guard stops for review; it does not accept arbitrary failures.
 - Temporary GitHub polling failures do not stop the bank. Recovered polling errors
   clear only after current main is verified; action and rejected-release errors remain visible.
+- A rejected deployment retries its full build and tests after a 60-second cooldown.
+  A newer main is checked immediately. No failed validation is treated as success;
+  the last running bank stays in place until the replacement passes every guard.
 - Pause Watcher scanning between presentations when not needed to avoid ongoing usage.
 
 ## Source contracts for investigations

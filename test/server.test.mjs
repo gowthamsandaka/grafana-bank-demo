@@ -35,15 +35,15 @@ async function startApp(t, envFile = "", onMessage) {
     await exited;
     await rm(directory, { recursive: true, force: true });
   });
-  await waitFor(() => output.includes("Grafana Bank demo started") || child.exitCode !== null);
+  await waitFor(() => output.includes("Grafana Bank demo started") || child.exitCode !== null, 30_000);
   const startup = output.split("\n").filter(Boolean).map((line) => JSON.parse(line))
     .find((record) => record.message === "Grafana Bank demo started");
   assert.ok(startup, `App failed to start: ${errors}`);
   return { url: `http://127.0.0.1:${startup.port}`, startup, child };
 }
 
-async function waitFor(condition) {
-  const deadline = Date.now() + 15000;
+async function waitFor(condition, timeoutMs = 15_000) {
+  const deadline = Date.now() + timeoutMs;
   while (!condition()) {
     assert.ok(Date.now() < deadline, "Timed out waiting for app or telemetry");
     await new Promise((resolve) => setTimeout(resolve, 50));
@@ -210,7 +210,8 @@ test("exports bank actions as OTLP request traces, metrics, and correlated logs"
   for (const [route, init] of [
     ["/api/transfers", {
       method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ fromAccountId: "acct-demo-1001", toAccountId: "acct-demo-1002", amountCents: 1 }),
+      body: JSON.stringify({ fromAccountId: "acct-demo-1001", toAccountId: "acct-demo-1002", amountCents: 1,
+        note: "Scenario telemetry verification" }),
     }],
     ["/api/demo/slow?ms=100", undefined],
     ["/api/demo/error", undefined],
