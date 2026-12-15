@@ -8,6 +8,8 @@ import {
 } from "./telemetry.js";
 import express, { type ErrorRequestHandler } from "express";
 import { isTransferAvailable } from "./transfer-policy.js";
+import { demoDelayMs } from "./latency-policy.js";
+import { isAgentToolAvailable } from "./agent-policy.js";
 import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -42,6 +44,8 @@ const demoLatency = meter.createHistogram("bank_demo_latency_ms", {
   description: "Latency of intentionally delayed demo requests",
   unit: "ms",
 });
+const agentToolCalls = meter.createCounter("gen_ai_agent_tool_calls_total");
+const agentDuration = meter.createHistogram("gen_ai_client_operation_duration", { unit: "s" });
 
 app.use(express.json({ limit: "16kb" }));
 
@@ -164,6 +168,8 @@ let transferTraffic: NodeJS.Timeout | undefined;
 let nextTransferForward = true;
 let lastTransferStatus: number | null = null;
 let lastTransferAt: string | null = null;
+let lastSlowDelayMs: number | null = null;
+let lastAgentStatus: number | null = null;
 
 app.get("/api/demo/deployment", (_request, response) => {
   response.json({
@@ -174,6 +180,8 @@ app.get("/api/demo/deployment", (_request, response) => {
     transferTraffic: Boolean(transferTraffic),
     lastTransferStatus,
     lastTransferAt,
+    lastSlowDelayMs,
+    lastAgentStatus,
   });
 });
 
@@ -181,10 +189,14 @@ if (process.env.DEMO_BASELINE !== "off") {
   setInterval(() => {
     const address = server.address();
     if (!address || typeof address === "string") return;
-    for (const route of ["/api/accounts", "/api/demo/slow?ms=150"]) {
-      void fetch(`http://127.0.0.1:${address.port}${route}`)
+    for (const route of ["/api/accounts", "/api/demo/slow?ms=150", "/api/demo/agent"]) {
+      void fetch(`http://127.0.0.1:${address.port}${route}`, {
+        method: route === "/api/demo/agent" ? "POST" : "GET",
+      })
         .then(async (result) => {
-          await result.arrayBuffer();
+          const body = await result.json();
+          if (route.startsWith("/api/demo/slow")) lastSlowDelayMs = body.delayMs;
+          if (route === "/api/demo/agent") lastAgentStatus = result.status;
           if (!result.ok) throw new Error(`HTTP ${result.status} on ${route}`);
         })
         .catch((error: unknown) => emitLog("error", "Remediation baseline traffic failed", {
@@ -244,10 +256,48 @@ app.post("/api/demo/transfer-traffic", (request, response) => {
   response.json({ active: Boolean(transferTraffic) });
 });
 
+app.all("/api/demo/simulation", async (request, response, next) => {
+  const controlToken = process.env.DEMO_CONTROL_TOKEN;
+  if (!controlToken) {
+    response.status(503).json({ error: "Simulation engine is not connected. Start the demo deployment service." });
+    return;
+  }
+  const address = server.address();
+  const localPort = address && typeof address !== "string" ? address.port : port;
+  const hosts = [`localhost:${localPort}`, `127.0.0.1:${localPort}`];
+  if (!hosts.includes(request.headers.host ?? "") ||
+      (request.method === "POST" &&
+        (request.headers.origin !== `http://${request.headers.host}` ||
+          request.headers["x-demo-simulation"] !== "confirmed"))) {
+    emitLog("warn", "Rejected simulation request from an unrecognized origin");
+    response.status(403).json({ error: "Use the simulation buttons in this local bank." });
+    return;
+  }
+  if (!["GET", "POST"].includes(request.method)) {
+    response.status(405).json({ error: "Method not allowed" });
+    return;
+  }
+  try {
+    const controlPort = Number(process.env.DEMO_CONTROL_PORT ?? 3003);
+    if (!Number.isSafeInteger(controlPort) || controlPort < 1 || controlPort > 65535) {
+      throw new Error("Invalid local simulation engine port");
+    }
+    const result = await fetch(`http://127.0.0.1:${controlPort}/api/${request.method === "POST" ? "simulate" : "status"}`, {
+      method: request.method,
+      headers: { "content-type": "application/json", "x-demo-control": controlToken },
+      body: request.method === "POST" ? JSON.stringify(request.body) : undefined,
+      signal: AbortSignal.timeout(10_000),
+    });
+    response.status(result.status).json(await result.json());
+  } catch (error) {
+    next(error);
+  }
+});
+
 app.get("/api/demo/slow", async (request, response) => {
   const requestedDelay = Number(request.query.ms ?? 1_500);
   const delayMs = Number.isFinite(requestedDelay)
-    ? Math.max(100, Math.min(5_000, Math.floor(requestedDelay)))
+    ? demoDelayMs(Math.floor(requestedDelay))
     : 1_500;
   await new Promise((resolve) => setTimeout(resolve, delayMs));
   demoLatency.record(delayMs, { scenario: "slow" });
@@ -271,14 +321,25 @@ app.post("/api/demo/agent", async (_request, response, next) => {
       "demo-agent.run",
       {
         attributes: {
-          "gen_ai.operation.name": "chat",
+          "gen_ai.operation.name": "invoke_agent",
+          "gen_ai.agent.name": "northstar-assistant",
           "gen_ai.provider.name": "grafana-bank-demo",
           "gen_ai.request.model": "simulated-bank-assistant",
         },
       },
       async (span) => {
+        const startedAt = performance.now();
+        let outcome = "error";
         try {
+          const available = isAgentToolAvailable();
+          if (!available) {
+            span.setStatus({ code: SpanStatusCode.ERROR, message: "Account tool unavailable" });
+            span.addEvent("demo-agent.tool_call", { "tool.name": "list_demo_accounts", "tool.success": false });
+            emitLog("error", "Simulated agent account tool unavailable", { code_path: "src/agent-policy.ts", outcome: "error" });
+            return { error: "Simulated agent account tool unavailable. No external model was called." };
+          }
           const accounts = listAccounts(db);
+          outcome = "success";
           span.setAttribute("gen_ai.usage.input_tokens", 118);
           span.setAttribute("gen_ai.usage.output_tokens", 42);
           span.addEvent("demo-agent.tool_call", {
@@ -290,11 +351,18 @@ app.post("/api/demo/agent", async (_request, response, next) => {
             model: "simulated-bank-assistant",
           };
         } finally {
+          const attributes = {
+            "gen_ai.agent.name": "northstar-assistant",
+            "gen_ai.operation.name": "invoke_agent",
+            outcome,
+          };
+          agentToolCalls.add(1, attributes);
+          agentDuration.record((performance.now() - startedAt) / 1000, attributes);
           span.end();
         }
       },
     );
-    response.json(result);
+    response.status("error" in result ? 503 : 200).json(result);
   } catch (error) {
     next(error);
   }

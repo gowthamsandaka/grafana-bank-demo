@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { request as httpRequest } from "node:http";
 import { test } from "node:test";
-import { introduceDefect, matchesDeliberateDefect, assertResetPR, validationAccepted } from "../scripts/demo-release.mjs";
+import { introduceDefect, matchesDeliberateDefect, assertResetPR, validationAccepted, getScenario } from "../scripts/demo-release.mjs";
 import { createControlServer, reconcileMainStatus } from "../scripts/demo-control.mjs";
 
 test("successful main sync clears a recovered polling error but preserves action and new-release errors", () => {
@@ -73,6 +73,22 @@ test("a failing release is accepted only for the exact expected deliberately mer
   assert.equal(validationAccepted(withPolicyTest, false), false);
   assert.equal(validationAccepted({ ...withPolicyTest, output: withPolicyTest.output.replace("false !== true", "503 !== 201") }, true), false);
   assert.equal(validationAccepted({ ...withPolicyTest, output: withPolicyTest.output.replaceAll("isTransferAvailable allows only positive amounts", "unrelated test") }, true), false);
+});
+
+test("latency and agent resets reject unrelated changes and failures from another scenario", () => {
+  for (const [id, assertion] of [["latency", "2500 !== 100"], ["agent", "503 !== 200"]]) {
+    const scenario = getScenario(id);
+    const source = `export function policy() {\n  ${scenario.healthy}\n}\n`;
+    const broken = introduceDefect(source, id);
+    assert.equal(matchesDeliberateDefect(source, broken, id), true);
+    assert.equal(matchesDeliberateDefect(source, broken + "// extra\n", id), false);
+    assert.throws(() => introduceDefect(broken, id), /expected healthy/);
+    const result = { code: 1, output: `not ok 1 - ${scenario.requiredTest}\n  ${assertion}\n# fail 1\n` };
+    assert.equal(validationAccepted(result, true, id), true);
+    assert.equal(validationAccepted(result, false, id), false);
+    assert.equal(validationAccepted(result, true, id === "agent" ? "latency" : "agent"), false);
+  }
+  assert.throws(() => getScenario("toString"), /Unknown simulation/);
 });
 
 test("local presenter mutations require a same-origin approval token and valid JSON", async (t) => {

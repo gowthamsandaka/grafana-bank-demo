@@ -124,6 +124,46 @@ test("posts a valid transfer and updates both account balances", async (t) => {
   );
 });
 
+test("normal demo requests respect the requested healthy delay", async (t) => {
+  const { url } = await startApp(t);
+  const started = performance.now();
+  const response = await fetch(`${url}/api/demo/slow?ms=100`);
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).delayMs, 100);
+  assert.ok(performance.now() - started >= 80, "The endpoint must actually delay the request");
+});
+
+test("simulated agent completes its account tool successfully", async (t) => {
+  const { url } = await startApp(t);
+  const response = await fetch(`${url}/api/demo/agent`, { method: "POST" });
+  assert.equal(response.status, 200);
+  assert.match((await response.json()).answer, /No external AI model was called/);
+});
+
+test("bank simulation bridge requires a local confirmed request and keeps its credential server-side", async (t) => {
+  const requests = [];
+  const controller = createServer(async (request, response) => {
+    let body = "";
+    for await (const chunk of request) body += chunk;
+    requests.push({ path: request.url, token: request.headers["x-demo-control"], body });
+    response.writeHead(200, { "content-type": "application/json" }).end('{"accepted":true}');
+  });
+  controller.listen(0, "127.0.0.1");
+  await once(controller, "listening");
+  t.after(() => new Promise((resolve) => { controller.closeAllConnections(); controller.close(resolve); }));
+  const { url } = await startApp(t, `DEMO_CONTROL_TOKEN=test-only\nDEMO_CONTROL_PORT=${controller.address().port}\n`);
+  const send = (headers = {}, body = '{"scenario":"service","confirmed":true}') => fetch(`${url}/api/demo/simulation`, {
+    method: "POST", headers: { "content-type": "application/json", ...headers }, body,
+  });
+  assert.equal((await send()).status, 403);
+  assert.equal((await send({ origin: "https://example.com", "x-demo-simulation": "confirmed" })).status, 403);
+  assert.equal(requests.length, 0);
+  const result = await send({ origin: url, "x-demo-simulation": "confirmed" });
+  assert.equal(result.status, 200);
+  assert.deepEqual(await result.json(), { accepted: true });
+  assert.deepEqual(requests, [{ path: "/api/simulate", token: "test-only", body: '{"scenario":"service","confirmed":true}' }]);
+});
+
 test("exports bank actions as OTLP request traces, metrics, and correlated logs", async (t) => {
   const received = [];
   const collector = createServer(async (request, response) => {
@@ -150,7 +190,7 @@ test("exports bank actions as OTLP request traces, metrics, and correlated logs"
     "OTEL_METRIC_EXPORT_TIMEOUT=100",
   ].join("\n"));
   assert.equal((await fetch(`${url}/api/demo/error`)).status, 503);
-  assert.equal((await fetch(`${url}/api/demo/agent`, { method: "POST" })).status, 200);
+  await fetch(`${url}/api/demo/agent`, { method: "POST" });
   await waitFor(() => ["/v1/traces", "/v1/metrics", "/v1/logs"]
     .every((endpoint) => received.some(({ url }) => url === endpoint)));
   const resources = received.flatMap(({ body }) => body.resourceSpans ?? []);

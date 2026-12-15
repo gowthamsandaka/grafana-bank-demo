@@ -7,7 +7,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { randomBytes } from "node:crypto";
 import {
-  repository, policyPath, introduceDefect, matchesDeliberateDefect, assertResetPR, validationAccepted,
+  repository, policyPath, introduceDefect, matchesDeliberateDefect, assertResetPR, validationAccepted, getScenario, scenarios,
 } from "./demo-release.mjs";
 
 const execute = promisify(execFile);
@@ -55,7 +55,7 @@ export function createControlServer({ token, onAction, getStatus, html }) {
         response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(await getStatus()));
         return;
       }
-      if (request.method === "POST" && ["/api/reset", "/api/merge-reset", "/api/deploy"].includes(request.url)) {
+      if (request.method === "POST" && ["/api/reset", "/api/merge-reset", "/api/deploy", "/api/simulate"].includes(request.url)) {
         if (request.headers["x-demo-control"] !== token ||
             (request.headers.origin && request.headers.origin !== `http://${host}`)) {
           response.writeHead(403).end("Use this demo's local control page");
@@ -163,17 +163,19 @@ async function main() {
       }
       if (build.code !== 0) throw new Error(`Build failed: ${build.output.slice(-3000)}`);
       let intentionalReset = false;
+      const scenario = state.reset?.scenario ?? "service";
       if (state.reset) {
         const pr = await readPR(state.reset.number);
         if (pr.state === "MERGED" && pr.baseRefName === "main" && pr.mergeCommit?.oid === sha) {
+          const definition = getScenario(scenario);
           const changed = await checked("git", ["diff", "--name-only", state.reset.before, sha]);
-          const before = await checked("git", ["show", `${state.reset.before}:${policyPath}`]);
-          const after = await readFile(path.join(release, policyPath), "utf8");
-          intentionalReset = changed === policyPath && matchesDeliberateDefect(before, after);
+          const before = await checked("git", ["show", `${state.reset.before}:${definition.path}`]);
+          const after = await readFile(path.join(release, definition.path), "utf8");
+          intentionalReset = changed === definition.path && matchesDeliberateDefect(before, after, scenario);
         }
       }
       const validation = await command(process.execPath, ["--test", "--test-reporter=tap", "test/*.test.mjs"], release);
-      if (!validationAccepted(validation, intentionalReset)) {
+      if (!validationAccepted(validation, intentionalReset, scenario)) {
         throw new Error(`Tests failed; the previous deployment remains selected. ${validation.output.slice(-3000)}`);
       }
       if (await fetchMain() !== sha) throw new Error("Main advanced during validation. Retry deployment of the new head.");
@@ -199,6 +201,7 @@ async function main() {
           ...process.env, PORT: "3001", HOST: "127.0.0.1",
           DATABASE_PATH: path.join(stateDir, "bank.sqlite"),
           DEMO_COMMIT: sha, DEMO_BRANCH: "main", DEMO_DEPLOYED_AT: new Date().toISOString(),
+          DEMO_CONTROL_TOKEN: token,
         },
         windowsHide: true,
       });
@@ -245,12 +248,16 @@ async function main() {
     }
   }
 
-  async function createReset() {
+  async function createReset(scenario = "service") {
+    const definition = getScenario(scenario);
     state.error = null;
     const sha = await fetchMain();
     if (sha !== state.deployedCommit) throw new Error("Wait until the latest main is deployed before introducing the next issue.");
-    const source = await checked("git", ["show", `${sha}:${policyPath}`]);
-    const broken = introduceDefect(source);
+    for (const [id, candidate] of Object.entries(scenarios)) {
+      introduceDefect(await checked("git", ["show", `${sha}:${candidate.path}`]), id);
+    }
+    const source = await checked("git", ["show", `${sha}:${definition.path}`]);
+    const broken = introduceDefect(source, scenario);
     if (state.reset && (await readPR(state.reset.number)).state === "OPEN") {
       throw new Error("The previous reset PR is still open. Review it instead of creating duplicates.");
     }
@@ -260,10 +267,10 @@ async function main() {
     const worktree = path.join(stateDir, "resets", id);
     mkdirSync(path.dirname(worktree), { recursive: true });
     await checked("git", ["worktree", "add", "-b", branch, worktree, sha]);
-    await writeFile(path.join(worktree, policyPath), `${broken.trim()}\n`);
-    await checked("git", ["add", "--", policyPath], worktree);
+    await writeFile(path.join(worktree, definition.path), `${broken.trim()}\n`);
+    await checked("git", ["add", "--", definition.path], worktree);
     await checked("git", [
-      "commit", "-m", "Demo reset: reproduce transfer availability regression",
+      "commit", "-m", `Demo reset: reproduce ${definition.name}`,
       "-m", "Intentional defect in a fictional demo. Valid transfers will return 503 after this is merged and deployed.",
       "-m", "Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>",
     ], worktree);
@@ -271,17 +278,17 @@ async function main() {
     await checked("git", ["push", "-u", "origin", branch], worktree);
     const url = await checked("gh", [
       "pr", "create", "--repo", repository, "--base", "main", "--head", branch,
-      "--title", "Demo reset: introduce the transfer failure for the next audience",
-      "--body", "Intentional regression for the fictional Northstar Bank demo only. This changes only the transfer availability predicate. The valid-transfer regression test SHOULD FAIL (503 instead of 201). Review this exact change before merging. After merge, the local demo deployer validates the known expected failure and deploys this main commit. Grafana Assistant must create the subsequent repair PR against main. No production service is involved.",
+      "--title", `Demo simulation: ${definition.name}`,
+      "--body", `Intentional regression for the fictional Northstar Bank demo only, explicitly confirmed through the bank simulation button. Changes only ${definition.path}. The regression test "${definition.requiredTest}" SHOULD FAIL. The local deployer accepts only this exact source change and its known assertion failures. Grafana Assistant must create the subsequent repair PR against main. No production service is involved.`,
     ], worktree);
     const match = url.match(/\/pull\/(\d+)$/);
     if (!match) throw new Error("Reset PR was requested, but its URL could not be verified. Check GitHub before retrying.");
-    state.reset = { number: Number(match[1]), url, branch, head, before: sha };
+    state.reset = { number: Number(match[1]), url, branch, head, before: sha, scenario };
     await save();
     state.phase = "Reset PR ready; review it before approving the intentional defect";
   }
 
-  const html = (await readFile(path.join(root, "scripts", "demo-control.html"), "utf8")).replaceAll("__CONTROL_TOKEN__", token);
+  const html = '<!doctype html><title>Northstar Bank simulation service</title><p>Simulation service is running. <a href="http://localhost:3001">Open Northstar Bank</a>.</p>';
   const server = createControlServer({
     token, html,
     getStatus: async () => {
@@ -293,7 +300,23 @@ async function main() {
       } catch (error) { state.app = null; state.appError = error.message; }
       return { ...state, busy };
     },
-    onAction: async (action, input) => exclusive(async () => {
+    onAction: async (action, input) => {
+      if (action === "/api/simulate") {
+        getScenario(input.scenario);
+        if (input.confirmed !== true) throw new Error("Confirm the deliberate demo code change first.");
+        if (busy) throw new Error("A simulation or deployment is already running.");
+        void exclusive(async () => {
+          await createReset(input.scenario);
+          assertResetPR(await readPR(state.reset.number), state.reset);
+          state.phase = "Introducing confirmed simulation";
+          await checked("gh", ["pr", "merge", String(state.reset.number), "--repo", repository, "--merge",
+            "--match-head-commit", state.reset.head]);
+          failedCommit = null;
+          await deploy();
+        }).catch((error) => console.error("Simulation failed:", error.message));
+        return;
+      }
+      return exclusive(async () => {
       if (action === "/api/reset") return createReset();
       if (action === "/api/merge-reset") {
         if (!state.reset || input.head !== state.reset.head || input.number !== state.reset.number) {
@@ -308,7 +331,8 @@ async function main() {
       }
       failedCommit = null;
       await deploy();
-    }),
+      });
+    },
   });
   await new Promise((resolve, reject) => {
     server.once("error", reject);

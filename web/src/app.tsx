@@ -18,7 +18,12 @@ type Transaction = {
 };
 
 type Notice = { kind: "success" | "error"; message: string } | null;
-type Deployment = { branch: string; commit: string };
+type Simulation = {
+  busy: boolean;
+  error: string | null;
+  appError: string | null;
+  app: { lastTransferStatus: number | null; lastSlowDelayMs: number | null; lastAgentStatus: number | null } | null;
+};
 
 const currency = new Intl.NumberFormat("en-US", {
   style: "currency",
@@ -50,8 +55,8 @@ export function App() {
   const [note, setNote] = useState("Demo transfer");
   const [notice, setNotice] = useState<Notice>(null);
   const [busy, setBusy] = useState(false);
-  const [transferTraffic, setTransferTraffic] = useState<boolean | null>(null);
-  const [deployment, setDeployment] = useState<Deployment | null>(null);
+  const [simulation, setSimulation] = useState<Simulation | null>(null);
+  const [simulationError, setSimulationError] = useState<string | null>(null);
 
   const totalBalance = useMemo(
     () => accounts.reduce((total, account) => total + account.balanceCents, 0),
@@ -59,16 +64,12 @@ export function App() {
   );
 
   async function refresh(): Promise<void> {
-    const [accountData, transactionData, traffic, version] = await Promise.all([
+    const [accountData, transactionData] = await Promise.all([
       api<Account[]>("/api/accounts"),
       api<Transaction[]>("/api/transactions"),
-      api<{ active: boolean }>("/api/demo/transfer-traffic"),
-      api<Deployment>("/api/demo/deployment"),
     ]);
     setAccounts(accountData);
     setTransactions(transactionData);
-    setTransferTraffic(traffic.active);
-    setDeployment(version);
     setSelectedAccount((current) => current || accountData[0]?.id || "");
     setToAccount((current) =>
       current || accountData.find((account) => account.id !== accountData[0]?.id)?.id || "",
@@ -83,6 +84,48 @@ export function App() {
       }),
     );
   }, []);
+
+  useEffect(() => {
+    let active = true;
+    async function updateSimulation() {
+      try {
+        const status = await api<Simulation>("/api/demo/simulation");
+        if (active) { setSimulation(status); setSimulationError(null); }
+      } catch (error) {
+        if (active) setSimulationError(error instanceof Error ? error.message : "Unable to read simulation status");
+      }
+    }
+    void updateSimulation();
+    const timer = setInterval(() => void updateSimulation(), 3000);
+    return () => { active = false; clearInterval(timer); };
+  }, []);
+
+  const signals = simulation?.app;
+  const healthy = signals?.lastTransferStatus === 201 &&
+    signals.lastSlowDelayMs !== null && signals.lastSlowDelayMs < 2000 &&
+    signals.lastAgentStatus === 200;
+  const simulationMessage = simulationError ? `${simulationError}. Reconnecting automatically.`
+    : simulation?.error ?? simulation?.appError ??
+      (simulation?.busy ? "Applying the simulation or deploying the repair. Please wait."
+        : signals?.lastTransferStatus === 503 ? "Service error active: real transfers are returning HTTP 503."
+          : signals?.lastAgentStatus === 503 ? "Agent failure active: the simulated account tool is returning HTTP 503."
+            : signals?.lastSlowDelayMs !== null && signals?.lastSlowDelayMs !== undefined && signals.lastSlowDelayMs >= 2000
+              ? `High latency active: requests are taking ${signals.lastSlowDelayMs} ms.`
+              : healthy ? "Normal operation: transfers HTTP 201, low latency, agent tool healthy."
+                : "Waiting for live workload results.");
+
+  async function simulate(scenario: "service" | "latency" | "agent") {
+    if (!window.confirm("Start this production-like simulation? This deliberately changes code in the fictional bank's demo repository and deploys it automatically. The repair will still require your PR review and merge.")) return;
+    await runAction(async () => {
+      await api("/api/demo/simulation", {
+        method: "POST",
+        headers: { "x-demo-simulation": "confirmed" },
+        body: JSON.stringify({ scenario, confirmed: true }),
+      });
+      setSimulation((current) => current && { ...current, busy: true });
+      return "Simulation accepted. Its real workload will continue until the code is repaired.";
+    });
+  }
 
   async function runAction(action: () => Promise<string>): Promise<void> {
     setBusy(true);
@@ -121,11 +164,6 @@ export function App() {
 
   return (
     <main className="shell">
-      <aside className="notice" role="status">
-        Running GitHub branch: <strong>{deployment?.branch ?? "Loading"}</strong>
-        {" | Commit: "}{deployment?.commit.slice(0, 7) ?? "Loading"}
-        {" | "}<a href="http://localhost:3003" target="_blank" rel="noreferrer">Demo control: introduce issue and watch deployment</a>
-      </aside>
       <header className="topbar">
         <a className="brand" href="/" aria-label="Northstar Bank home">
           <span className="brand-mark">N</span>
@@ -273,36 +311,19 @@ export function App() {
 
       <section className="demo-lab">
         <div className="lab-heading">
-          <div><p className="eyebrow">GRAFANA DEMO CONTROLS</p><h2>Generate observability signals</h2><p>These controls intentionally create telemetry patterns for investigation demos.</p></div>
+          <div><p className="eyebrow">SIMULATIONS</p><h2>Simulate a production issue</h2><p>Start one scenario, investigate it in Grafana, then ask Assistant to fix it and open a PR. After your approved repair deploys, repeat.</p></div>
           <span className="lab-spark">✳</span>
         </div>
+        <p className={`notice ${healthy && !simulationError && !simulation?.error ? "success" : ""}`} role="status">{simulationMessage}</p>
+        <p><a href="https://breezychinchilla635.grafana.net/a/grafana-assistant-app/watchers/918b50a4-6131-40db-b6f3-aff76e1eabd9/overview" target="_blank" rel="noreferrer">Open Northstar Bank Watcher</a></p>
         <div className="lab-actions">
-          <button className="lab-action" disabled={busy || transferTraffic === null} onClick={() => void runAction(async () => {
-            const result = await api<{ active: boolean }>("/api/demo/transfer-traffic", {
-              method: "POST", body: JSON.stringify({ active: !transferTraffic }),
-            });
-            setTransferTraffic(result.active);
-            return result.active
-              ? "Valid transfers are sent every five seconds. Errors reflect the running code, not an injected response."
-              : "Transfer traffic stopped. This does not fix a code defect.";
-          })}><span><strong>Transfer demo traffic: {transferTraffic === null ? "Loading" : transferTraffic ? "ON" : "OFF"}</strong><small>Valid one-cent transfers expose the code bug; the PR fixes it.</small></span></button>
           <button className="lab-action" disabled={busy} onClick={() => void runAction(async () => {
             const result = await api<{ generated: number }>("/api/demo/activity", { method: "POST" });
             return `Generated ${result.generated} fictional transactions.`;
           })}><span className="lab-icon activity">↗</span><span><strong>Generate activity</strong><small>Creates normal transaction traffic</small></span><b>→</b></button>
-          <button className="lab-action" disabled={busy} onClick={() => void runAction(async () => {
-            const result = await api<{ delayMs: number }>("/api/demo/slow?ms=2200");
-            return `Slow request completed in ${result.delayMs} ms.`;
-          })}><span className="lab-icon latency">◷</span><span><strong>Simulate high latency</strong><small>Creates a 2.2-second request</small></span><b>→</b></button>
-          <button className="lab-action" disabled={busy} onClick={() => void runAction(async () => {
-            try {
-              await api("/api/demo/error");
-              return "Unexpected success.";
-            } catch (error) {
-              if (error instanceof Error) throw error;
-              throw new Error("Simulated HTTP 503 recorded.");
-            }
-          })}><span className="lab-icon errors">!</span><span><strong>Simulate service error</strong><small>Intentionally returns HTTP 503</small></span><b>→</b></button>
+          <button className="lab-action" disabled={busy || !healthy || !!simulationError || simulation?.busy} onClick={() => void simulate("latency")}><span className="lab-icon latency">◷</span><span><strong>Simulate high latency</strong><small>Sustained slow requests until the code is repaired</small></span><b>→</b></button>
+          <button className="lab-action" disabled={busy || !healthy || !!simulationError || simulation?.busy} onClick={() => void simulate("service")}><span className="lab-icon errors">!</span><span><strong>Simulate service error</strong><small>Sustained HTTP 503 on real demo transfers</small></span><b>→</b></button>
+          <button className="lab-action" disabled={busy || !healthy || !!simulationError || simulation?.busy} onClick={() => void simulate("agent")}><span className="lab-icon agent">!</span><span><strong>Simulate agent tool failure</strong><small>Repeated tool failures; no external model or API key</small></span><b>→</b></button>
           <button className="lab-action" disabled={busy} onClick={() => void runAction(async () => {
             const result = await api<{ answer: string }>("/api/demo/agent", { method: "POST" });
             return result.answer;
