@@ -18,6 +18,7 @@ type Transaction = {
 };
 
 type Notice = { kind: "success" | "error"; message: string } | null;
+type Deployment = { branch: string; commit: string };
 
 const currency = new Intl.NumberFormat("en-US", {
   style: "currency",
@@ -49,6 +50,8 @@ export function App() {
   const [note, setNote] = useState("Demo transfer");
   const [notice, setNotice] = useState<Notice>(null);
   const [busy, setBusy] = useState(false);
+  const [transferTraffic, setTransferTraffic] = useState<boolean | null>(null);
+  const [deployment, setDeployment] = useState<Deployment | null>(null);
 
   const totalBalance = useMemo(
     () => accounts.reduce((total, account) => total + account.balanceCents, 0),
@@ -56,12 +59,16 @@ export function App() {
   );
 
   async function refresh(): Promise<void> {
-    const [accountData, transactionData] = await Promise.all([
+    const [accountData, transactionData, traffic, version] = await Promise.all([
       api<Account[]>("/api/accounts"),
       api<Transaction[]>("/api/transactions"),
+      api<{ active: boolean }>("/api/demo/transfer-traffic"),
+      api<Deployment>("/api/demo/deployment"),
     ]);
     setAccounts(accountData);
     setTransactions(transactionData);
+    setTransferTraffic(traffic.active);
+    setDeployment(version);
     setSelectedAccount((current) => current || accountData[0]?.id || "");
     setToAccount((current) =>
       current || accountData.find((account) => account.id !== accountData[0]?.id)?.id || "",
@@ -114,6 +121,11 @@ export function App() {
 
   return (
     <main className="shell">
+      <aside className="notice" role="status">
+        Running GitHub branch: <strong>{deployment?.branch ?? "Loading"}</strong>
+        {" | Commit: "}{deployment?.commit.slice(0, 7) ?? "Loading"}
+        {" | "}<a href="http://localhost:3003" target="_blank" rel="noreferrer">Demo control: introduce issue and watch deployment</a>
+      </aside>
       <header className="topbar">
         <a className="brand" href="/" aria-label="Northstar Bank home">
           <span className="brand-mark">N</span>
@@ -265,6 +277,15 @@ export function App() {
           <span className="lab-spark">✳</span>
         </div>
         <div className="lab-actions">
+          <button className="lab-action" disabled={busy || transferTraffic === null} onClick={() => void runAction(async () => {
+            const result = await api<{ active: boolean }>("/api/demo/transfer-traffic", {
+              method: "POST", body: JSON.stringify({ active: !transferTraffic }),
+            });
+            setTransferTraffic(result.active);
+            return result.active
+              ? "Valid transfers are sent every five seconds. Errors reflect the running code, not an injected response."
+              : "Transfer traffic stopped. This does not fix a code defect.";
+          })}><span><strong>Transfer demo traffic: {transferTraffic === null ? "Loading" : transferTraffic ? "ON" : "OFF"}</strong><small>Valid one-cent transfers expose the code bug; the PR fixes it.</small></span></button>
           <button className="lab-action" disabled={busy} onClick={() => void runAction(async () => {
             const result = await api<{ generated: number }>("/api/demo/activity", { method: "POST" });
             return `Generated ${result.generated} fictional transactions.`;

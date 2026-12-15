@@ -18,6 +18,9 @@ const telemetry = startNodeSdk({
     "service.name": process.env.OTEL_SERVICE_NAME ?? "grafana-bank",
     "service.namespace": "demo",
     "deployment.environment.name": "demo",
+    "service.version": process.env.DEMO_COMMIT ?? "unversioned",
+    "vcs.repository.url": "https://github.com/gowthamsandaka/grafana-bank-demo",
+    "vcs.ref.head.name": process.env.DEMO_BRANCH ?? "local",
   },
   ...(endpointConfigured
     ? {}
@@ -38,6 +41,12 @@ export function emitLog(
   message: string,
   attributes: Record<string, string | number | boolean> = {},
 ): void {
+  attributes = {
+    ...attributes,
+    service_version: process.env.DEMO_COMMIT ?? "unversioned",
+    code_repository: "gowthamsandaka/grafana-bank-demo",
+    code_branch: process.env.DEMO_BRANCH ?? "local",
+  };
   const severityNumber =
     severity === "error"
       ? SeverityNumber.ERROR

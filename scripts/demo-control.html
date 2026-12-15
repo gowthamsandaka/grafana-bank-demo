@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Northstar Bank - main demo control</title>
+  <style>
+    body{font:17px system-ui;background:#101b2c;color:#e9f1fb;max-width:1000px;margin:36px auto;padding:0 24px}
+    h1{font-size:30px}section{background:#1b2b42;padding:22px;border-radius:12px;margin:18px 0}
+    a{color:#7edbd1}button{padding:13px 18px;font:inherit;border:0;border-radius:7px;cursor:pointer;margin:8px 8px 8px 0}
+    button:disabled{opacity:.5;cursor:wait}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:15px}
+    .error{color:#ffb6b6}.muted{color:#b4c7df}strong{color:#8ce4d9}label{display:block;margin:10px 0}
+  </style>
+</head>
+<body>
+  <h1>Northstar Bank: main is the deployed code</h1>
+  <p>Introduce a defect → Watcher detects → Investigation explains → Grafana Assistant opens a fix PR → Change review → you merge → main deploys.</p>
+  <section>
+    <h2>What is running?</h2>
+    <p>Repository: <a href="https://github.com/gowthamsandaka/grafana-bank-demo/tree/main" target="_blank" rel="noreferrer">gowthamsandaka/grafana-bank-demo / main</a></p>
+    <p>GitHub main: <strong id="main">Checking</strong></p>
+    <p>Deployed commit: <a id="deployed" target="_blank" rel="noreferrer">Not yet deployed</a></p>
+    <p>Live transfer response: <strong id="transfer">Checking</strong></p>
+    <p id="phase"></p><pre id="error" class="error"></pre>
+    <a href="http://localhost:3001" target="_blank" rel="noreferrer">Open bank app</a>
+    <button id="deploy">Check / retry main deployment</button>
+  </section>
+  <section>
+    <h2>1. Introduce the issue (also resets the next audience)</h2>
+    <p>This creates a clearly labelled reset PR containing one deliberate code defect. The app does not fake a 503. After your explicit merge approval, the defect is deployed from GitHub main.</p>
+    <button id="reset">Prepare production-issue PR</button>
+    <p><a id="pr" target="_blank" rel="noreferrer"></a></p>
+    <button id="merge" disabled>Approve and merge this deliberate demo defect</button>
+    <p class="muted">Demo repository only. The reset intentionally has one failing transfer test. Review the diff before approving. No branch protection is bypassed.</p>
+  </section>
+  <section>
+    <h2>2. Detect and investigate</h2>
+    <p><a href="https://breezychinchilla635.grafana.net/a/grafana-assistant-app/watchers/918b50a4-6131-40db-b6f3-aff76e1eabd9/overview" target="_blank" rel="noreferrer">Open Northstar Bank Watcher</a>. Use Run now if paused. Open the fresh transfer-failure investigation, not the older synthetic error-endpoint investigation.</p>
+  </section>
+  <section>
+    <h2>3. Ask Grafana Assistant to fix main</h2>
+    <pre id="prompt"></pre><button id="copy">Copy prompt</button><span id="copy-status"></span>
+    <p>Review and approve PR publishing in Grafana Assistant. Review the diff, tests and <a href="https://breezychinchilla635.grafana.net/a/grafana-assistant-app/delivery/change-review" target="_blank" rel="noreferrer">Change review</a>. Merge the fix in GitHub; this controller automatically validates and deploys the new main commit.</p>
+    <p>Keep this page open until the deployed SHA matches main and live transfers return 201. Then verify Watcher recovery after its actual measurement window.</p>
+  </section>
+  <script>
+    let state;
+    const byId=id=>document.getElementById(id);
+    async function refresh(){
+      const response=await fetch('/api/status');
+      if(!response.ok)throw new Error('Unable to read demo status');
+      state=await response.json();
+      byId('main').textContent=state.mainCommit||'Checking';
+      byId('deployed').textContent=state.deployedCommit||'Not yet deployed';
+      if(state.deployedCommit)byId('deployed').href='https://github.com/gowthamsandaka/grafana-bank-demo/commit/'+state.deployedCommit;
+      byId('transfer').textContent=state.app?.lastTransferStatus
+        ?'HTTP '+state.app.lastTransferStatus+' at '+state.app.lastTransferAt
+        :'No verified transfer response yet';
+      byId('phase').textContent=state.phase;
+      byId('error').textContent=[state.error,state.appError].filter(Boolean).join('\n');
+      byId('pr').textContent=state.reset?'Review reset PR #'+state.reset.number:'';
+      if(state.reset)byId('pr').href=state.reset.url;
+      ['reset','deploy'].forEach(id=>byId(id).disabled=state.busy);
+      byId('merge').disabled=state.busy||!state.reset;
+      byId('prompt').textContent=`Use this investigation's verified evidence to fix the deployed Northstar Bank service.
+Repository: gowthamsandaka/grafana-bank-demo
+Target branch: main
+Deployed commit: ${state.deployedCommit||'WAIT FOR DEPLOYMENT'}
+Inspect the source at this commit and reproduce the POST /api/transfers failure with valid input.
+Fix the underlying code defect on a new branch based on current main.
+Preserve workload controls, telemetry and input validation. Do not silence the Watcher or delete tests.
+Run npm test and npm run build; add a focused regression test if needed.
+Open a pull request targeting main, with the investigation evidence and actual test results.
+Ask before publishing. Do not merge or deploy. If main has changed since this investigation, check whether the defect still exists.`;
+    }
+    async function action(route,body={}){
+      ['reset','deploy','merge'].forEach(id=>byId(id).disabled=true);
+      const response=await fetch('/api/'+route,{method:'POST',
+        headers:{'content-type':'application/json','x-demo-control':'__CONTROL_TOKEN__'},
+        body:JSON.stringify(body)});
+      const result=await response.json();
+      if(!response.ok)throw new Error(result.error||'Action failed');
+      await refresh();
+    }
+    function showError(error){byId('error').textContent=error.message}
+    byId('reset').onclick=()=>action('reset').catch(showError);
+    byId('deploy').onclick=()=>action('deploy').catch(showError);
+    byId('merge').onclick=()=>{
+      if(confirm('This deliberately introduces the reviewed defect into main of the fictional demo repository. Merge reset PR #'+state.reset.number+'?')){
+        action('merge-reset',{number:state.reset.number,head:state.reset.head}).catch(showError);
+      }
+    };
+    byId('copy').onclick=()=>navigator.clipboard.writeText(byId('prompt').textContent)
+      .then(()=>{byId('copy-status').textContent=' Copied'}).catch(showError);
+    refresh().catch(showError);
+    setInterval(()=>refresh().catch(showError),3000);
+  </script>
+</body>
+</html>

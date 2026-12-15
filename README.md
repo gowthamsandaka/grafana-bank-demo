@@ -2,6 +2,11 @@
 
 Northstar Bank is the fictional application used for the demo.
 
+For the repeatable **Watcher → Investigation → Grafana Assistant fix PR → Change review →
+merge → automatic main deployment** presentation, see [MAIN-DEMO.md](MAIN-DEMO.md).
+The presenter controls run on localhost:3003 and show the exact main commit deployed on
+localhost:3001. Each new audience starts with a reviewed demo-reset PR, not audience branches.
+
 A fictional full-stack banking application for demonstrating Grafana Cloud. It uses seeded, fake accounts and transactions only. It does not connect to payment networks, call an external AI model, or contain real customer information.
 
 ## What the demo includes

@@ -56,6 +56,60 @@ test("loads local settings and serves the bank without cloud credentials", async
   assert.deepEqual(await response.json(), { status: "ok", service: "grafana-bank" });
 });
 
+test("transfer traffic control validates input and can start and stop", async (t) => {
+  const { url } = await startApp(t);
+  const route = `${url}/api/demo/transfer-traffic`;
+  assert.deepEqual(await (await fetch(route)).json(), { active: false });
+  const update = (active) => fetch(route, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ active }),
+  });
+  assert.equal((await update("false")).status, 400);
+  assert.deepEqual(await (await update(true)).json(), { active: true });
+  assert.deepEqual(await (await update(true)).json(), { active: true });
+  assert.deepEqual(await (await update(false)).json(), { active: false });
+  assert.deepEqual(await (await fetch(route)).json(), { active: false });
+});
+
+test("deployment identity reports the supplied commit rather than an assumed local branch", async (t) => {
+  const commit = "b".repeat(40);
+  const { url } = await startApp(t, `DEMO_COMMIT=${commit}\nDEMO_BRANCH=main\n`);
+  const deployment = await (await fetch(`${url}/api/demo/deployment`)).json();
+  assert.equal(deployment.commit, commit);
+  assert.equal(deployment.branch, "main");
+  assert.equal(deployment.repository, "gowthamsandaka/grafana-bank-demo");
+  assert.equal(deployment.lastTransferStatus, null);
+});
+
+test("posts a valid transfer and updates both account balances", async (t) => {
+  const { url } = await startApp(t);
+  const before = await (await fetch(`${url}/api/accounts`)).json();
+  const amountCents = 100;
+  const response = await fetch(`${url}/api/transfers`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      fromAccountId: "acct-demo-1001",
+      toAccountId: "acct-demo-1002",
+      amountCents,
+      note: "Grafana incident recovery demo",
+    }),
+  });
+
+  assert.equal(response.status, 201);
+  assert.deepEqual(await response.json(), { status: "posted" });
+
+  const after = await (await fetch(`${url}/api/accounts`)).json();
+  assert.equal(
+    after.find(({ id }) => id === "acct-demo-1001").balanceCents,
+    before.find(({ id }) => id === "acct-demo-1001").balanceCents - amountCents,
+  );
+  assert.equal(
+    after.find(({ id }) => id === "acct-demo-1002").balanceCents,
+    before.find(({ id }) => id === "acct-demo-1002").balanceCents + amountCents,
+  );
+});
+
 test("exports bank actions as OTLP request traces, metrics, and correlated logs", async (t) => {
   const received = [];
   const collector = createServer(async (request, response) => {

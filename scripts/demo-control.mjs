@@ -1,0 +1,315 @@
+import { execFile, spawn } from "node:child_process";
+import { promisify } from "node:util";
+import { createServer } from "node:http";
+import { existsSync, mkdirSync, openSync, closeSync } from "node:fs";
+import { readFile, writeFile, rename } from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { randomBytes } from "node:crypto";
+import {
+  repository, policyPath, introduceDefect, assertResetPR, validationAccepted,
+} from "./demo-release.mjs";
+
+const execute = promisify(execFile);
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const stateDir = path.join(root, ".main-demo");
+const stateFile = path.join(stateDir, "state.json");
+const npmCli = path.join(path.dirname(process.execPath), "node_modules", "npm", "bin", "npm-cli.js");
+
+async function command(program, args, cwd = root) {
+  try {
+    const result = await execute(program, args, {
+      cwd, maxBuffer: 2 * 1024 * 1024,
+      env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_PAGER: "cat" },
+      windowsHide: true,
+    });
+    return { code: 0, output: result.stdout + result.stderr, stdout: result.stdout.trim() };
+  } catch (error) {
+    if (typeof error.code !== "number") throw error;
+    return { code: error.code, output: (error.stdout ?? "") + (error.stderr ?? "") };
+  }
+}
+
+async function checked(program, args, cwd) {
+  const result = await command(program, args, cwd);
+  if (result.code !== 0) throw new Error(`${program} ${args[0]} failed: ${result.output.slice(-4000)}`);
+  return result.stdout;
+}
+
+export function createControlServer({ token, onAction, getStatus, html }) {
+  return createServer(async (request, response) => {
+    const host = request.headers.host;
+    if (!["localhost:3003", "127.0.0.1:3003"].includes(host)) {
+      response.writeHead(403).end("Unrecognized local host");
+      return;
+    }
+    response.setHeader("Cache-Control", "no-store");
+    response.setHeader("X-Content-Type-Options", "nosniff");
+    response.setHeader("Content-Security-Policy", "frame-ancestors 'none'");
+    try {
+      if (request.method === "GET" && request.url === "/") {
+        response.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(html);
+        return;
+      }
+      if (request.method === "GET" && request.url === "/api/status") {
+        response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(await getStatus()));
+        return;
+      }
+      if (request.method === "POST" && ["/api/reset", "/api/merge-reset", "/api/deploy"].includes(request.url)) {
+        if (request.headers["x-demo-control"] !== token ||
+            (request.headers.origin && request.headers.origin !== `http://${host}`)) {
+          response.writeHead(403).end("Use this demo's local control page");
+          return;
+        }
+        let body = "";
+        for await (const chunk of request) {
+          body += chunk;
+          if (Buffer.byteLength(body) > 2048) {
+            response.writeHead(413).end("Request too large");
+            return;
+          }
+        }
+        let input;
+        try { input = JSON.parse(body || "{}"); } catch {
+          response.writeHead(400).end("Invalid JSON");
+          return;
+        }
+        await onAction(request.url, input);
+        response.writeHead(200, { "content-type": "application/json" }).end('{"accepted":true}');
+        return;
+      }
+      response.writeHead(404).end("Not found");
+    } catch (error) {
+      console.error("Demo control action failed:", error.message);
+      response.writeHead(409, { "content-type": "application/json" }).end(JSON.stringify({ error: error.message }));
+    }
+  });
+}
+
+async function main() {
+  mkdirSync(stateDir, { recursive: true });
+  const state = {
+    repository, branch: "main", phase: "Starting", mainCommit: null,
+    deployedCommit: null, error: null, reset: null, app: null,
+  };
+  if (existsSync(stateFile)) state.reset = JSON.parse(await readFile(stateFile, "utf8")).reset ?? null;
+  const save = async () => {
+    await writeFile(`${stateFile}.tmp`, JSON.stringify({ reset: state.reset }, null, 2));
+    await rename(`${stateFile}.tmp`, stateFile);
+  };
+  const token = randomBytes(32).toString("hex");
+  let busy = false;
+  let bank = null;
+  let failedCommit = null;
+
+  async function exclusive(action) {
+    if (busy) throw new Error("An operation is already running. Wait for its result.");
+    busy = true;
+    try { await action(); } catch (error) {
+      state.phase = "Action failed";
+      state.error = error.message;
+      throw error;
+    } finally { busy = false; }
+  }
+  async function fetchMain() {
+    await checked("git", ["fetch", "origin", "main"]);
+    const sha = await checked("git", ["rev-parse", "FETCH_HEAD"]);
+    if (!/^[a-f0-9]{40}$/.test(sha)) throw new Error("Cannot identify GitHub main.");
+    state.mainCommit = sha;
+    return sha;
+  }
+  const readPR = async (number) => JSON.parse(await checked("gh", [
+    "pr", "view", String(number), "--repo", repository, "--json",
+    "number,state,baseRefName,headRefName,headRefOid,mergeCommit,url",
+  ]));
+
+  async function deploy() {
+    const sha = await fetchMain();
+    if (sha === state.deployedCommit || sha === failedCommit) return;
+    state.error = null;
+    state.phase = `Validating main ${sha.slice(0, 7)}`;
+    try {
+      const release = path.join(stateDir, "releases", sha);
+      if (!existsSync(release)) {
+        mkdirSync(path.dirname(release), { recursive: true });
+        await checked("git", ["worktree", "add", "--detach", release, sha]);
+      }
+      if (await checked("git", ["rev-parse", "HEAD"], release) !== sha ||
+          await checked("git", ["status", "--porcelain"], release)) {
+        throw new Error("Release checkout is modified. Refusing deployment.");
+      }
+      if (!existsSync(path.join(release, policyPath))) {
+        throw new Error("The main-based setup PR must be reviewed and merged before deployment.");
+      }
+      let build = await command(process.execPath, [npmCli, "run", "build"], release);
+      if (build.code !== 0 && !existsSync(path.join(release, "node_modules"))) {
+        await checked(process.execPath, [npmCli, "ci"], release);
+        build = await command(process.execPath, [npmCli, "run", "build"], release);
+      }
+      if (build.code !== 0) throw new Error(`Build failed: ${build.output.slice(-3000)}`);
+      let intentionalReset = false;
+      if (state.reset) {
+        const pr = await readPR(state.reset.number);
+        if (pr.state === "MERGED" && pr.baseRefName === "main" && pr.mergeCommit?.oid === sha) {
+          const changed = await checked("git", ["diff", "--name-only", state.reset.before, sha]);
+          const before = await checked("git", ["show", `${state.reset.before}:${policyPath}`]);
+          const after = await readFile(path.join(release, policyPath), "utf8");
+          intentionalReset = changed === policyPath && after.trim() === introduceDefect(before).trim();
+        }
+      }
+      const validation = await command(process.execPath, ["--test", "--test-reporter=tap"], release);
+      if (!validationAccepted(validation, intentionalReset)) {
+        throw new Error(`Tests failed; the previous deployment remains selected. ${validation.output.slice(-3000)}`);
+      }
+      if (await fetchMain() !== sha) throw new Error("Main advanced during validation. Retry deployment of the new head.");
+      if (!bank) {
+        try {
+          const existing = await fetch("http://127.0.0.1:3001/api/health", { signal: AbortSignal.timeout(2000) });
+          if (existing.ok) throw new Error("Port 3001 already has an unmanaged app. Stop that demo first.");
+        } catch (error) {
+          if (error.message.includes("unmanaged app")) throw error;
+          if (error.cause?.code !== "ECONNREFUSED") throw error;
+        }
+      } else {
+        state.phase = "Restarting app from main";
+        const stopped = new Promise((resolve) => bank.once("exit", resolve));
+        bank.kill();
+        await stopped;
+      }
+      const logFile = path.join(stateDir, "bank.log");
+      const log = openSync(logFile, "a");
+      bank = spawn(process.execPath, ["dist/server.js"], {
+        cwd: release, stdio: ["ignore", log, log],
+        env: {
+          ...process.env, PORT: "3001", HOST: "127.0.0.1",
+          DATABASE_PATH: path.join(stateDir, "bank.sqlite"),
+          DEMO_COMMIT: sha, DEMO_BRANCH: "main", DEMO_DEPLOYED_AT: new Date().toISOString(),
+        },
+        windowsHide: true,
+      });
+      closeSync(log);
+      const launched = bank;
+      launched.once("exit", (code, signal) => {
+        if (bank !== launched) return;
+        bank = null;
+        state.deployedCommit = null;
+        if (!busy) {
+          failedCommit = sha;
+          state.phase = "Bank process stopped unexpectedly";
+          state.error = `Bank exited (${signal ?? code}). Review bank.log and retry deployment.`;
+        }
+      });
+      let spawnError;
+      launched.once("error", (error) => { spawnError = error; bank = null; });
+      let ready = false;
+      for (let attempt = 0; attempt < 50; attempt++) {
+        if (spawnError) throw spawnError;
+        if (!bank || bank.exitCode !== null) throw new Error(`App exited. See ${logFile}`);
+        try {
+          const response = await fetch("http://127.0.0.1:3001/api/demo/deployment", { signal: AbortSignal.timeout(2000) });
+          if (response.ok && (await response.json()).commit === sha) { ready = true; break; }
+        } catch (error) {
+          if (error.cause?.code !== "ECONNREFUSED") throw error;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 200));
+      }
+      if (!ready) throw new Error(`App readiness timed out. See ${logFile}`);
+      const traffic = await fetch("http://127.0.0.1:3001/api/demo/transfer-traffic", {
+        method: "POST", headers: { "content-type": "application/json" }, body: '{"active":true}',
+      });
+      if (!traffic.ok) throw new Error("App started, but transfer workload could not be resumed.");
+      state.deployedCommit = sha;
+      state.phase = intentionalReset ? "Demo defect deployed from main" : "Main deployed; verify live transfer status below";
+      state.error = null;
+      failedCommit = null;
+      console.log(`${state.phase}: ${sha}`);
+    } catch (error) {
+      failedCommit = sha;
+      throw error;
+    }
+  }
+
+  async function createReset() {
+    state.error = null;
+    const sha = await fetchMain();
+    if (sha !== state.deployedCommit) throw new Error("Wait until the latest main is deployed before introducing the next issue.");
+    const source = await checked("git", ["show", `${sha}:${policyPath}`]);
+    const broken = introduceDefect(source);
+    if (state.reset && (await readPR(state.reset.number)).state === "OPEN") {
+      throw new Error("The previous reset PR is still open. Review it instead of creating duplicates.");
+    }
+    state.phase = "Creating deliberate demo regression PR";
+    const id = `${Date.now()}-${randomBytes(3).toString("hex")}`;
+    const branch = `demo/reset-${id}`;
+    const worktree = path.join(stateDir, "resets", id);
+    mkdirSync(path.dirname(worktree), { recursive: true });
+    await checked("git", ["worktree", "add", "-b", branch, worktree, sha]);
+    await writeFile(path.join(worktree, policyPath), `${broken.trim()}\n`);
+    await checked("git", ["add", "--", policyPath], worktree);
+    await checked("git", [
+      "commit", "-m", "Demo reset: reproduce transfer availability regression",
+      "-m", "Intentional defect in a fictional demo. Valid transfers will return 503 after this is merged and deployed.",
+      "-m", "Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>",
+    ], worktree);
+    const head = await checked("git", ["rev-parse", "HEAD"], worktree);
+    await checked("git", ["push", "-u", "origin", branch], worktree);
+    const url = await checked("gh", [
+      "pr", "create", "--repo", repository, "--base", "main", "--head", branch,
+      "--title", "Demo reset: introduce the transfer failure for the next audience",
+      "--body", "Intentional regression for the fictional Northstar Bank demo only. This changes only the transfer availability predicate. The valid-transfer regression test SHOULD FAIL (503 instead of 201). Review this exact change before merging. After merge, the local demo deployer validates the known expected failure and deploys this main commit. Grafana Assistant must create the subsequent repair PR against main. No production service is involved.",
+    ], worktree);
+    const match = url.match(/\/pull\/(\d+)$/);
+    if (!match) throw new Error("Reset PR was requested, but its URL could not be verified. Check GitHub before retrying.");
+    state.reset = { number: Number(match[1]), url, branch, head, before: sha };
+    await save();
+    state.phase = "Reset PR ready; review it before approving the intentional defect";
+  }
+
+  const html = (await readFile(path.join(root, "scripts", "demo-control.html"), "utf8")).replaceAll("__CONTROL_TOKEN__", token);
+  const server = createControlServer({
+    token, html,
+    getStatus: async () => {
+      try {
+        const response = await fetch("http://127.0.0.1:3001/api/demo/deployment", { signal: AbortSignal.timeout(2000) });
+        if (!response.ok) throw new Error(`Bank metadata returned HTTP ${response.status}`);
+        state.app = await response.json();
+        state.appError = null;
+      } catch (error) { state.app = null; state.appError = error.message; }
+      return { ...state, busy };
+    },
+    onAction: async (action, input) => exclusive(async () => {
+      if (action === "/api/reset") return createReset();
+      if (action === "/api/merge-reset") {
+        if (!state.reset || input.head !== state.reset.head || input.number !== state.reset.number) {
+          throw new Error("The reset approval does not match the displayed PR.");
+        }
+        assertResetPR(await readPR(state.reset.number), state.reset);
+        await checked("gh", ["pr", "merge", String(state.reset.number), "--repo", repository, "--merge",
+          "--match-head-commit", state.reset.head]);
+        state.phase = "Reset merged; deployment will follow automatically";
+        failedCommit = null;
+        return;
+      }
+      failedCommit = null;
+      await deploy();
+    }),
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(3003, "127.0.0.1", resolve);
+  });
+  console.log("Northstar main demo control: http://localhost:3003");
+  const poll = setInterval(() => {
+    if (!busy) void exclusive(deploy).catch((error) => console.error("Main deployment:", error.message));
+  }, 15_000);
+  for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => {
+    clearInterval(poll);
+    if (bank && bank.exitCode === null) bank.kill();
+    server.close();
+  });
+  await exclusive(deploy).catch((error) => console.error("Initial deployment:", error.message));
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+  main().catch((error) => { console.error(error.message); process.exitCode = 1; });
+}
