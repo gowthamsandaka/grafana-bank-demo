@@ -22,6 +22,7 @@ Never merge a fix into that baseline. A fresh audience gets a fresh `demo/sessio
 ## Before each audience
 
 From this tooling worktree, use a unique name (replace `audience-01` throughout):
+Use a **PowerShell 7 (`pwsh`)** terminal, which is the shell verified for these scripts.
 
 ```powershell
 .\scripts\demo-session.ps1 -Action Prepare -Session audience-01
@@ -42,7 +43,14 @@ so healthy traffic from another version cannot hide the broken version.
 The launcher reuses the saved DPAPI token in the sibling `grafana-bank-demo` worktree.
 If that file is elsewhere, supply `-TelemetryTokenFile` with its exact path.
 Secrets are neither copied into GitHub nor printed.
-Use Ctrl+C to stop the session before Deploy.
+Use Ctrl+C in its terminal, or from another PowerShell 7 terminal:
+
+```powershell
+.\scripts\demo-session.ps1 -Action Stop -Session audience-01
+```
+
+Stop checks the recorded PID, executable and process start time; it never stops a
+different process by name. Use Stop before Deploy if the session is running in the background.
 
 ## Live presentation
 

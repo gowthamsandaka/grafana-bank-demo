@@ -1,5 +1,5 @@
 param(
-    [Parameter(Mandatory)][ValidateSet('Prepare', 'Run', 'Deploy', 'Status')][string]$Action,
+    [Parameter(Mandatory)][ValidateSet('Prepare', 'Run', 'Stop', 'Deploy', 'Status')][string]$Action,
     [Parameter(Mandatory)][ValidatePattern('^[a-z0-9][a-z0-9-]{0,40}$')][string]$Session,
     [int]$PullRequest,
     [ValidateRange(1024, 65535)][int]$Port = 3001,
@@ -13,6 +13,7 @@ $branch = "demo/session-$Session"
 $folder = Join-Path (Split-Path $root -Parent) "grafana-bank-session-$Session"
 $stateDir = Join-Path $root '.demo-sessions'
 $stateFile = Join-Path $stateDir "$Session.json"
+$processFile = Join-Path $stateDir "$Session-process.json"
 
 function Invoke-Checked {
     param([string]$Program, [string[]]$Arguments)
@@ -67,6 +68,18 @@ if ($Action -eq 'Status') {
         '--json', 'number,title,state,url,baseRefName')
     exit 0
 }
+if ($Action -eq 'Stop') {
+    if (-not (Test-Path -LiteralPath $processFile)) { throw 'No recorded process for this session. Nothing was stopped.' }
+    $record = Get-Content -LiteralPath $processFile -Raw | ConvertFrom-Json
+    $running = Get-Process -Id $record.pid -ErrorAction Stop
+    if ($running.StartTime.ToUniversalTime().Ticks.ToString() -ne $record.startTicks -or
+        $running.Path -ne $record.executable) {
+        throw 'Recorded process identity changed. Nothing was stopped.'
+    }
+    Stop-Process -Id $running.Id -ErrorAction Stop
+    Write-Host "Stopped only the recorded application for $Session."
+    exit 0
+}
 
 if (Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue) {
     throw "Port $Port is occupied. Stop the previous bank with Ctrl+C before running this session. No process was killed."
@@ -97,7 +110,7 @@ Invoke-Checked npm.cmd @('run', 'build')
 $previousPort = $env:PORT
 try {
     $env:PORT = [string]$Port
-    & (Join-Path $root 'scripts\start-cloud.ps1') -AppDirectory $folder -SavedTokenFile $TelemetryTokenFile
+    & (Join-Path $root 'scripts\start-cloud.ps1') -AppDirectory $folder -SavedTokenFile $TelemetryTokenFile -ProcessFile $processFile
     if ($LASTEXITCODE -ne 0) { throw 'Demo application stopped with an error.' }
 } finally {
     $env:PORT = $previousPort

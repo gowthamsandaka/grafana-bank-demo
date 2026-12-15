@@ -1,6 +1,7 @@
 param(
     [string]$AppDirectory = (Split-Path $PSScriptRoot -Parent),
-    [string]$SavedTokenFile = (Join-Path $PSScriptRoot '..\.secrets\telemetry-token.dpapi')
+    [string]$SavedTokenFile = (Join-Path $PSScriptRoot '..\.secrets\telemetry-token.dpapi'),
+    [string]$ProcessFile
 )
 $ErrorActionPreference = 'Stop'
 $AppDirectory = (Resolve-Path -LiteralPath $AppDirectory).Path
@@ -50,8 +51,21 @@ try {
     $env:OTEL_METRIC_EXPORT_INTERVAL = '15000'
     $basic = $null
     Write-Host "Starting http://localhost:$port. Keep this terminal open; Ctrl+C stops the app."
-    & node dist/server.js
-    $exitCode = $LASTEXITCODE
+    $node = (Get-Command node -ErrorAction Stop).Source
+    $child = Start-Process -FilePath $node -ArgumentList 'dist/server.js' -WorkingDirectory $AppDirectory -NoNewWindow -PassThru
+    try {
+        if ($ProcessFile) {
+            @{ pid = $child.Id; startTicks = $child.StartTime.ToUniversalTime().Ticks.ToString(); executable = $node } |
+                ConvertTo-Json | Set-Content -LiteralPath $ProcessFile
+        }
+        $child.WaitForExit()
+        $exitCode = $child.ExitCode
+    } finally {
+        if (-not $child.HasExited) { Stop-Process -Id $child.Id -ErrorAction Stop }
+        if ($ProcessFile -and (Test-Path -LiteralPath $ProcessFile)) {
+            Remove-Item -LiteralPath $ProcessFile -ErrorAction Stop
+        }
+    }
 }
 finally {
     if ($pointer -ne [IntPtr]::Zero) {
