@@ -102,7 +102,9 @@ export function createBankTools(
         required: ["transactionId"], additionalProperties: false,
       },
       handler: instrument("get_transaction_status", async ({ transactionId }: { transactionId: string }) => {
-        if (!transactionId.trim()) throw new Error("A transaction ID is required");
+        if (!transactionId.trim() || [".", ".."].includes(transactionId.trim())) {
+          throw new Error("A valid transaction ID is required");
+        }
         return get<object>(`/api/transactions/${encodeURIComponent(transactionId)}`);
       }),
     }),

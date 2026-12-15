@@ -1,4 +1,4 @@
-import { context, SpanKind, SpanStatusCode, trace } from "@opentelemetry/api";
+import { context, propagation, SpanKind, SpanStatusCode, trace } from "@opentelemetry/api";
 import {
   demoMeter as meter,
   demoTracer as tracer,
@@ -10,7 +10,7 @@ import express, { type ErrorRequestHandler, type Response } from "express";
 import { isTransferAvailable } from "./transfer-policy.js";
 import { demoDelayMs } from "./latency-policy.js";
 import { isAgentToolAvailable } from "./agent-policy.js";
-import { BankAgent } from "./agent.js";
+import { AgentBusyError, BankAgent } from "./agent.js";
 import { transferAmountCeiling } from "./transfer-limit.js";
 import { isDemoServiceAvailable } from "./service-policy.js";
 import { randomBytes } from "node:crypto";
@@ -89,7 +89,10 @@ process.on("disconnect", () => {
 app.use(express.json({ limit: "16kb" }));
 
 app.use((request, response, next) => {
-  const route = request.path.startsWith("/api/") ? request.path : "/*";
+  const route = /^\/api\/transactions\/[^/]+\/?$/.test(request.path)
+    ? "/api/transactions/:id"
+    : request.path.startsWith("/api/") ? request.path : "/*";
+  const parentContext = propagation.extract(context.active(), request.headers);
   const startedAt = performance.now();
   const span = tracer.startSpan(`${request.method} ${route}`, {
     kind: SpanKind.SERVER,
@@ -98,9 +101,9 @@ app.use((request, response, next) => {
       "http.route": route,
       "server.address": "grafana-bank",
     },
-  });
+  }, parentContext);
 
-  context.with(trace.setSpan(context.active(), span), () => {
+  context.with(trace.setSpan(parentContext, span), () => {
     response.once("finish", () => {
       const duration = performance.now() - startedAt;
       if (["/api/transfers", "/api/demo/slow", "/api/demo/error", "/api/demo/agent"].includes(route)) {
@@ -182,6 +185,11 @@ app.post("/api/chat", async (request, response, next) => {
     const result = await agent.run(message.trim(), `http://127.0.0.1:${address.port}`, conversationId);
     response.json(result);
   } catch (error) {
+    if (error instanceof AgentBusyError) {
+      emitLog("warn", "Bank assistant request rejected", { reason: error.message });
+      response.status(409).json({ error: error.message });
+      return;
+    }
     next(error);
   }
 });
@@ -517,8 +525,13 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.on(signal, () => {
     server.close(() => {
       db.close();
-      void agent.stop().then(() => finishTelemetry()).then(
-        () => process.exit(0),
+      void agent.stop().catch((error: unknown) => {
+        emitLog("error", "Bank assistant shutdown failed", {
+          error_type: error instanceof Error ? error.name : "UnknownError",
+        });
+        process.exitCode = 1;
+      }).then(() => finishTelemetry()).then(
+        () => process.exit(process.exitCode ?? 0),
         (error: unknown) => {
           console.error("Assistant or telemetry shutdown failed", error);
           process.exit(1);

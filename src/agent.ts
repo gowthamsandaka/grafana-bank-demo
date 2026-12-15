@@ -6,6 +6,9 @@ import { createBankTools } from "./bank-tools.js";
 import { demoMeter, demoTracer, emitLog } from "./telemetry.js";
 
 export const AGENT_NAME = "northstar-assistant";
+export class AgentBusyError extends Error {
+  override name = "AgentBusyError";
+}
 const tokenUsage = demoMeter.createHistogram("gen_ai.client.token.usage", { unit: "{token}" });
 const operationDuration = demoMeter.createHistogram("gen_ai.client.operation.duration", { unit: "s" });
 const toolCalls = demoMeter.createCounter("gen_ai.agent.tool_calls_total");
@@ -102,14 +105,16 @@ export class BankAgent {
     let conversation = this.conversations.get(conversationId);
     if (!conversation) {
       if (this.conversations.size >= 20) {
-        const oldest = [...this.conversations.entries()].find(([, value]) => !value.busy);
-        if (!oldest) throw new Error("The assistant is busy. Please try again.");
+        const oldest = [...this.conversations.entries()]
+          .filter(([, value]) => !value.busy)
+          .sort(([, left], [, right]) => left.updatedAt - right.updatedAt)[0];
+        if (!oldest) throw new AgentBusyError("The assistant is busy. Please try again.");
         this.conversations.delete(oldest[0]);
       }
       conversation = { turns: [], updatedAt: now, busy: false };
       this.conversations.set(conversationId, conversation);
     }
-    if (conversation.busy) throw new Error("This conversation is busy. Wait for the current response.");
+    if (conversation.busy) throw new AgentBusyError("This conversation is busy. Wait for the current response.");
     conversation.busy = true;
     const currentConversation = conversation;
     const started = performance.now();
@@ -127,6 +132,7 @@ export class BankAgent {
     }, async (agentSpan): Promise<ChatResult> => {
       let session: CopilotSession | undefined;
       let outcome = "ok";
+      let model = process.env.NORTHSTAR_MODEL ?? "not reported";
       const calls: string[] = [];
       const usages: Usage[] = [];
       const outputs: string[] = [];
@@ -171,7 +177,7 @@ export class BankAgent {
         const response = await session.sendAndWait({ prompt }, 90_000);
         const answer = response?.data.content;
         if (!answer?.trim()) throw new Error("The model returned no answer.");
-        const model = usages.at(-1)?.model ?? process.env.NORTHSTAR_MODEL ?? "not reported";
+        model = usages.at(-1)?.model ?? process.env.NORTHSTAR_MODEL ?? "not reported";
         const hasUsage = usages.length > 0 && usages.every((usage) =>
           usage.inputTokens !== undefined && usage.outputTokens !== undefined);
         const usage = hasUsage ? {
@@ -184,15 +190,7 @@ export class BankAgent {
         agentSpan.setAttribute("gen_ai.output.messages", JSON.stringify([
           { role: "assistant", parts: [{ type: "text", content: answer }] },
         ]));
-        agentSpan.setStatus(outcome === "error"
-          ? { code: SpanStatusCode.ERROR, message: "Bank tool failed" }
-          : { code: SpanStatusCode.OK });
         const latencyMs = Math.round(performance.now() - started);
-        emitLog(outcome === "error" ? "warn" : "info", "Bank agent turn completed", {
-          "gen_ai.conversation.id": conversationId,
-          "gen_ai.agent.name": AGENT_NAME,
-          model, outcome, latency_ms: latencyMs,
-        });
         return { conversationId, answer, model, tools: calls, usage, latencyMs, status: outcome === "error" ? "error" : "ok" };
       } catch (error) {
         outcome = "error";
@@ -221,12 +219,27 @@ export class BankAgent {
         }
         try {
           await session?.disconnect();
+        } catch (error) {
+          outcome = "error";
+          agentSpan.setStatus({ code: SpanStatusCode.ERROR, message: "Session cleanup failed" });
+          if (error instanceof Error) agentSpan.recordException(error);
+          emitLog("error", "Bank assistant session cleanup failed", {
+            "gen_ai.conversation.id": conversationId,
+            error_type: error instanceof Error ? error.name : "UnknownError",
+          });
+          throw error;
         } finally {
           currentConversation.busy = false;
           currentConversation.updatedAt = Date.now();
           operationDuration.record((performance.now() - started) / 1000, {
             "gen_ai.operation.name": "invoke_agent", "gen_ai.agent.name": AGENT_NAME, outcome,
           });
+          emitLog(outcome === "error" ? "warn" : "info", "Bank agent turn completed", {
+            "gen_ai.conversation.id": conversationId,
+            "gen_ai.agent.name": AGENT_NAME,
+            model, outcome, latency_ms: Math.round(performance.now() - started),
+          });
+          agentSpan.setStatus({ code: outcome === "error" ? SpanStatusCode.ERROR : SpanStatusCode.OK });
           agentSpan.end();
         }
       }

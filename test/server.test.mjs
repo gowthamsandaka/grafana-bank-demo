@@ -227,6 +227,14 @@ test("exports bank actions as OTLP request traces, metrics, and correlated logs"
     "OTEL_METRIC_EXPORT_TIMEOUT=100",
   ].join("\n"));
   assert.equal((await fetch(`${url}/api/demo/error?kind=temporary`)).status, 503);
+  const lookupTraceId = "1".repeat(32);
+  for (const [id, parent] of [["txn-demo-001", "2"], ["missing-id", "3"]]) {
+    const lookup = await fetch(`${url}/api/transactions/${id}`, {
+      headers: { traceparent: `00-${lookupTraceId}-${parent.repeat(16)}-01` },
+    });
+    assert.equal(lookup.status, 200);
+    await lookup.json();
+  }
   const observed = [];
   for (const [route, init] of [
     ["/api/transfers", {
@@ -262,6 +270,16 @@ test("exports bank actions as OTLP request traces, metrics, and correlated logs"
   const logs = received.flatMap(({ body }) => body.resourceLogs ?? [])
     .flatMap(({ scopeLogs }) => scopeLogs.flatMap(({ logRecords }) => logRecords));
   const metrics = exportedMetrics();
+  const lookupSpans = spans.filter(({ name }) => name === "GET /api/transactions/:id");
+  assert.equal(lookupSpans.length, 2);
+  assert.ok(lookupSpans.every(({ traceId }) => traceId === lookupTraceId));
+  assert.deepEqual(new Set(lookupSpans.map(({ parentSpanId }) => parentSpanId)),
+    new Set(["2".repeat(16), "3".repeat(16)]));
+  const lookupRoutes = metrics.filter(({ name }) => name === "http_server_requests_total")
+    .flatMap(({ sum }) => sum.dataPoints).flatMap(({ attributes }) => attributes)
+    .filter(({ key, value }) => key === "route" && value.stringValue.startsWith("/api/transactions/"));
+  assert.ok(lookupRoutes.length > 0);
+  assert.ok(lookupRoutes.every(({ value }) => value.stringValue === "/api/transactions/:id"));
   const errorSpan = spans.find(({ name }) => name === "GET /api/demo/error");
   assert.ok(errorSpan);
   assert.equal(errorSpan.kind, 2);

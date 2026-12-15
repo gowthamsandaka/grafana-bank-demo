@@ -5,10 +5,12 @@ import { after, before, test } from "node:test";
 import { createDatabase, getTransaction, listAccounts, listTransactions } from "../dist/database.js";
 
 let BankAgent;
+let AgentBusyError;
 let finishTelemetry;
 let origin;
 let unavailable = false;
 let delayMs = 0;
+let bankRequests = 0;
 let bank;
 let collector;
 const received = [];
@@ -42,9 +44,10 @@ before(async () => {
     OTEL_BSP_SCHEDULE_DELAY: "100", OTEL_BLRP_SCHEDULE_DELAY: "100",
     OTEL_METRIC_EXPORT_INTERVAL: "100", OTEL_METRIC_EXPORT_TIMEOUT: "100",
   });
-  ({ BankAgent } = await import("../dist/agent.js"));
+  ({ BankAgent, AgentBusyError } = await import("../dist/agent.js"));
   ({ finishTelemetry } = await import("../dist/telemetry.js"));
   bank = createServer(async (request, response) => {
+    bankRequests++;
     response.setHeader("content-type", "application/json");
     if (delayMs) await new Promise((resolve) => setTimeout(resolve, delayMs));
     if (unavailable) {
@@ -76,7 +79,7 @@ after(async () => {
   }
 });
 
-function fakeRuntime(execute, reportUsage = true) {
+function fakeRuntime(execute, reportUsage = true, disconnectError) {
   const handlers = new Map();
   const seen = { configs: [], prompts: [], disconnected: 0 };
   const client = {
@@ -94,7 +97,10 @@ function fakeRuntime(execute, reportUsage = true) {
           });
           return { data: { content: answer } };
         },
-        async disconnect() { seen.disconnected++; },
+        async disconnect() {
+          seen.disconnected++;
+          if (disconnectError) throw disconnectError;
+        },
         async abort() {},
       };
     },
@@ -209,4 +215,50 @@ test("slow real tool requests retain successful status, conversation text and me
     && span.traceId === root.traceId);
   assert.equal(tool.status.code, 1);
   assert.ok(BigInt(tool.endTimeUnixNano) - BigInt(tool.startTimeUnixNano) >= 180_000_000n);
+});
+
+test("busy conversations return a distinguishable conflict and unlock after completion", async () => {
+  let release;
+  const pending = new Promise((resolve) => { release = resolve; });
+  const { agent } = fakeRuntime(() => pending, false);
+  const active = agent.run("First", origin, "busy-conversation");
+  try {
+    await assert.rejects(agent.run("Second", origin, "busy-conversation"), AgentBusyError);
+  } finally {
+    release("Completed");
+    await active;
+  }
+  assert.equal((await agent.run("Third", origin, "busy-conversation")).status, "ok");
+});
+
+test("capacity eviction preserves a recently used conversation instead of creation order", async () => {
+  const { agent, seen } = fakeRuntime(async () => "Answer", false);
+  await agent.run("Remember this", origin, "active-conversation");
+  for (let index = 0; index < 19; index++) {
+    await agent.run("Hello", origin, `idle-conversation-${index}`);
+  }
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  await agent.run("Still here", origin, "active-conversation");
+  await agent.run("New arrival", origin, "new-conversation");
+  await agent.run("Continue", origin, "active-conversation");
+  assert.match(seen.prompts.at(-1), /Remember this/);
+});
+
+test("dot-segment transaction IDs cannot resolve to the ledger list", async () => {
+  const before = bankRequests;
+  for (const transactionId of [".", ".."]) {
+    const { agent } = fakeRuntime((tools) =>
+      invoke(tools, "get_transaction_status", { transactionId }));
+    await assert.rejects(agent.run("Check this ID", origin), /valid transaction ID/);
+  }
+  assert.equal(bankRequests, before);
+});
+
+test("failed session cleanup is recorded as failure rather than a successful turn", async () => {
+  const { agent } = fakeRuntime(async () => "A model answer", true, new Error("Disconnect failed"));
+  await assert.rejects(agent.run("Hello", origin, "failed-disconnect"), /Disconnect failed/);
+  const root = await waitForSpan((span) =>
+    span.name === "invoke_agent northstar-assistant" &&
+    attribute(span, "gen_ai.conversation.id")?.stringValue === "failed-disconnect");
+  assert.equal(root.status.code, 2);
 });
