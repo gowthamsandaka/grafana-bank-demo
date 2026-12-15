@@ -65,6 +65,10 @@ export function reconcileMainStatus(state, sha, failedInBackground) {
   return true;
 }
 
+export function deploymentRetryPending(failure, sha, now = Date.now()) {
+  return failure?.commit === sha && now < failure.retryAt;
+}
+
 async function main() {
   mkdirSync(stateDir, { recursive: true });
   const stateFile = path.join(stateDir, "state.json");
@@ -78,7 +82,7 @@ async function main() {
     await rename(`${stateFile}.tmp`, stateFile);
   };
   let bank = null;
-  let failedCommit = null;
+  let failedDeployment = null;
   let backgroundFailure = false;
   let stopping = false;
   const publishStatus = () => {
@@ -151,7 +155,7 @@ async function main() {
     state.phase = "Publishing the confirmed simulation";
     await github("PATCH", "git/refs/heads/main", { sha: objectSha(commit), force: false });
     state.pendingSimulation = true;
-    failedCommit = null;
+    failedDeployment = null;
     await deploy();
   }
   function onBankMessage(message, source) {
@@ -171,7 +175,7 @@ async function main() {
   async function deploy() {
     const sha = await fetchMain();
     if (reconcileMainStatus(state, sha, backgroundFailure)) { backgroundFailure = false; return; }
-    if (sha === failedCommit) return;
+    if (deploymentRetryPending(failedDeployment, sha)) return;
     state.error = null;
     state.phase = "Validating the next application version";
     try {
@@ -223,7 +227,7 @@ async function main() {
         bank = null;
         state.deployedCommit = null;
         if (!state.busy && !stopping) {
-          failedCommit = sha;
+          failedDeployment = { commit: sha, retryAt: Date.now() + 60_000 };
           state.phase = "Bank process stopped unexpectedly";
           state.error = `Bank exited (${signal ?? code}). Check its runtime log.`;
         }
@@ -248,9 +252,12 @@ async function main() {
       state.deployedPhase = intentional ? "Simulation active" : "Application deployed";
       state.phase = state.deployedPhase;
       state.error = null;
-      failedCommit = null;
+      failedDeployment = null;
       console.log(`${state.phase}: ${sha}`);
-    } catch (error) { failedCommit = sha; throw error; }
+    } catch (error) {
+      failedDeployment = { commit: sha, retryAt: Date.now() + 60_000 };
+      throw error;
+    }
   }
   console.log("Northstar Bank: http://localhost:3001 (background automation has no HTTP listener)");
   const poll = setInterval(() => {
