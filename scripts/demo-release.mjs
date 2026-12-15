@@ -10,6 +10,11 @@ export function introduceDefect(source) {
   return source.replace(healthyPolicy, brokenPolicy);
 }
 
+export function matchesDeliberateDefect(before, after) {
+  const normalize = (source) => source.replaceAll("\r\n", "\n").trim();
+  return normalize(after) === normalize(introduceDefect(before));
+}
+
 export function assertResetPR(pr, reset) {
   if (!reset || pr.baseRefName !== "main" || pr.state !== "OPEN" ||
       pr.headRefOid !== reset.head || pr.number !== reset.number ||
@@ -20,10 +25,19 @@ export function assertResetPR(pr, reset) {
 
 export function validationAccepted(result, intentionalReset) {
   if (result.code === 0) return true;
-  const failures = [...result.output.matchAll(/^not ok \d+ - (.+)$/gm)].map((match) => match[1]);
-  return intentionalReset &&
-    /^# fail 1\r?$/m.test(result.output) &&
-    failures.length === 1 &&
-    failures[0] === "posts a valid transfer and updates both account balances" &&
-    /503 !== 201/.test(result.output);
+  const transferTest = "posts a valid transfer and updates both account balances";
+  const expected = new Map([
+    [transferTest, /503 !== 201/],
+    ["isTransferAvailable allows only positive amounts", /false !== true/],
+  ]);
+  const failures = [...result.output.matchAll(/^not ok \d+ - ([^\r\n]+)\r?$/gm)];
+  const count = result.output.match(/^# fail (\d+)\r?$/m);
+  if (!intentionalReset || !count || Number(count[1]) !== failures.length ||
+      new Set(failures.map((failure) => failure[1])).size !== failures.length ||
+      !failures.some((failure) => failure[1] === transferTest)) return false;
+  return failures.every((failure) => {
+    const nextTest = result.output.indexOf("\n# Subtest:", failure.index);
+    const diagnostics = result.output.slice(failure.index, nextTest === -1 ? undefined : nextTest);
+    return expected.get(failure[1])?.test(diagnostics) === true;
+  });
 }

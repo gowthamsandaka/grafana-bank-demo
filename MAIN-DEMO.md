@@ -54,9 +54,10 @@ the confirmation. This merges into main normally; it does not bypass branch prot
 > regression into this fictional demo repository. After it is merged and deployed,
 > real valid transfer requests will fail. This is not a switch that fakes an error response."
 
-The reset PR's valid-transfer test is expected to fail. The deployer accepts that single,
-known failure only when this exact reset PR was merged and only the expected source file
-changed. Other failing releases are rejected. GitHub CI remains honestly red for the
+The reset PR's valid-transfer test is expected to fail, along with the focused policy
+unit test added by Grafana Assistant when present. The deployer accepts only these known
+failures, with their expected assertion errors, when this exact reset PR was merged and
+only the expected source file changed. Other failing releases are rejected. GitHub CI remains honestly red for the
 intentional regression; it is not disguised as a passing release.
 
 Wait for the deployed SHA to change and the live transfer response to become **HTTP 503**.
@@ -93,6 +94,10 @@ source-code regression.
 **Show:** Copy the current prompt from presenter controls into that Investigation's
 Grafana Assistant conversation. It names the repository, main and actual deployed SHA.
 Approve publishing when Grafana asks.
+
+The Assistant can also proactively prepare the fix during an Investigation. If it has
+already done so, open **Review** / **Proposed changes**, inspect the diff, and click
+**Create PR**. Do not send the same repair request again or create a duplicate PR.
 
 **Say:**
 
@@ -141,3 +146,6 @@ Every presentation has new telemetry, a new reset PR and a new Assistant repair 
 - The UI displays errors explicitly. Retry deployment only after reviewing the failure.
 - Investigation, PR creation, CI, deployment and Watcher recovery take variable time.
   Use clearly labelled prior results as a fallback, not as pretend live output.
+- The controlled reset recognizes the known policy predicate and its two focused
+  regression tests. If later changes alter that contract, it stops for review instead
+  of treating unrelated test failures as an approved demo defect.

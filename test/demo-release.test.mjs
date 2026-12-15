@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { request as httpRequest } from "node:http";
 import { test } from "node:test";
-import { introduceDefect, assertResetPR, validationAccepted } from "../scripts/demo-release.mjs";
+import { introduceDefect, matchesDeliberateDefect, assertResetPR, validationAccepted } from "../scripts/demo-release.mjs";
 import { createControlServer } from "../scripts/demo-control.mjs";
 
 test("reset changes only the known healthy predicate and refuses an already-broken policy", () => {
@@ -22,6 +22,15 @@ test("only the exact approved reset PR targeting main can be merged", () => {
   }
 });
 
+test("exact reset comparison tolerates Windows checkout line endings but not other code changes", () => {
+  const before = "export function isTransferAvailable(amountCents: number): boolean {\n  return amountCents > 0;\n}\n";
+  const after = introduceDefect(before);
+  assert.equal(matchesDeliberateDefect(before, after.replaceAll("\n", "\r\n")), true);
+  assert.equal(matchesDeliberateDefect(before.replaceAll("\n", "\r\n"), after), true);
+  assert.equal(matchesDeliberateDefect(before, before), false);
+  assert.equal(matchesDeliberateDefect(before, after + "// unrelated change\n"), false);
+});
+
 test("a failing release is accepted only for the exact expected deliberately merged reset", () => {
   const expected = {
     code: 1,
@@ -33,6 +42,14 @@ test("a failing release is accepted only for the exact expected deliberately mer
   assert.equal(validationAccepted({ ...expected, output: expected.output.replace("# fail 1", "# fail 2") }, true), false);
   assert.equal(validationAccepted({ ...expected, output: expected.output.replace("503 !== 201", "500 !== 201") }, true), false);
   assert.equal(validationAccepted({ ...expected, output: expected.output.replace("posts a valid transfer and updates both account balances", "unrelated test") }, true), false);
+  const withPolicyTest = {
+    code: 1,
+    output: expected.output.replace("# fail 1", "# Subtest: isTransferAvailable allows only positive amounts\nnot ok 4 - isTransferAvailable allows only positive amounts\n  false !== true\n# fail 2"),
+  };
+  assert.equal(validationAccepted(withPolicyTest, true), true);
+  assert.equal(validationAccepted(withPolicyTest, false), false);
+  assert.equal(validationAccepted({ ...withPolicyTest, output: withPolicyTest.output.replace("false !== true", "503 !== 201") }, true), false);
+  assert.equal(validationAccepted({ ...withPolicyTest, output: withPolicyTest.output.replaceAll("isTransferAvailable allows only positive amounts", "unrelated test") }, true), false);
 });
 
 test("local presenter mutations require a same-origin approval token and valid JSON", async (t) => {
