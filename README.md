@@ -15,7 +15,7 @@ A fictional full-stack banking application for demonstrating Grafana Cloud. It u
 - Safe transfer flow with atomic balance updates and a balanced two-entry ledger.
 - A repeatable **Simulate 503 Errors** action with automatic source injection and deployment.
 - The original **Ask Northstar** chat with conversation context, real balances/status/activity tools, and actual Copilot usage.
-- OpenTelemetry metrics, request spans, structured logs, and real agent/model/tool traces. The separate background simulated agent makes no external model request.
+- OpenTelemetry metrics, request spans, structured logs, and real agent/model/tool traces. There is no synthetic bank agent.
 - Docker-compatible image and Compose file for local container deployment.
 
 ## Run locally without containers
@@ -84,7 +84,6 @@ API-backed actions, including chat, emit telemetry. Conversation text and tool a
 - `POST /api/demo/activity`
 - `GET /api/demo/slow?ms=2200` (delay is capped at 5 seconds)
 - `GET /api/demo/error` (healthy normally; `?kind=temporary` returns a one-shot 503)
-- `POST /api/demo/agent` (simulated agent span)
 
 ## Security and cost boundaries
 

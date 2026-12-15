@@ -58,8 +58,12 @@ Missing Copilot authentication, model errors and tool errors are failures, never
 replaced with scripted model answers.
 
 In Grafana Agent Observability, select `northstar-assistant` and provider
-`github-copilot` for real conversations. The existing background synthetic probe is
-separately named `northstar-simulation-agent`; it does not call an AI model.
+`github-copilot` for real bank conversations. The default `copilot` identity belongs
+to the separate VS Code Copilot conversation integration; the bank does not rename
+or reconfigure it. Both use Copilot, with separate conversation contexts and tools.
+There is no synthetic bank-agent endpoint, background probe or fabricated model usage.
+Removing a telemetry producer does not delete historical Grafana data; use a time
+range after this deployment to inspect only new activity.
 The Simulation tab still has only **Simulate 503 Errors**, and no paused Watches
 are reactivated by restoring chat. Its transfer fault does not deliberately break
 the assistant's read-only account tools.
@@ -132,7 +136,6 @@ can reproduce the same defect. Do not change the simulation engine to mask a fau
 | Transfer 400 | [transfer-limit](src/transfer-limit.ts) | Ceiling is `Number.MAX_SAFE_INTEGER` |
 | Latency | [latency-policy](src/latency-policy.ts) | Minimum requested delay is 100 ms, not 2500 ms |
 | Service 500 | [service-policy](src/service-policy.ts) | Demo service is available |
-| Agent failure | [agent-policy](src/agent-policy.ts) | Simulated account tool is available |
 
 `GET /api/demo/error?kind=temporary` retains the existing one-shot HTTP 503 action.
 The default service route is healthy HTTP 200 until its policy is broken. Banking

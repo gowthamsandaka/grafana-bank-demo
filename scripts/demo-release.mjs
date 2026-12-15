@@ -18,12 +18,6 @@ export const scenarios = {
     requiredTest: "normal demo requests respect the requested healthy delay",
     failures: [["normal demo requests respect the requested healthy delay", /2500 !== 100/]],
   },
-  agent: {
-    name: "agent tool failures", path: "src/agent-policy.ts",
-    healthy: "return true;", broken: "return false;",
-    requiredTest: "simulated agent completes its account tool successfully",
-    failures: [["simulated agent completes its account tool successfully", /503 !== 200/]],
-  },
   "errors-400": {
     name: "400 errors", path: "src/transfer-limit.ts",
     healthy: "return Number.MAX_SAFE_INTEGER;", broken: "return 0;",

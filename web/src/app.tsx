@@ -23,7 +23,7 @@ type Simulation = {
   busy: boolean;
   pendingSimulation: boolean;
   error: string | null;
-  app: { lastTransferStatus: number | null; lastSlowDelayMs: number | null; lastAgentStatus: number | null; lastServiceStatus: number | null };
+  app: { lastTransferStatus: number | null; lastSlowDelayMs: number | null; lastServiceStatus: number | null };
   activity: { at: string; operation: string; status: number; durationMs: number }[];
 };
 
@@ -222,14 +222,13 @@ export function App() {
   const signals = simulation?.app;
   const healthy = signals?.lastTransferStatus === 201 &&
     signals.lastSlowDelayMs !== null && signals.lastSlowDelayMs < 2000 &&
-    signals.lastAgentStatus === 200 && signals.lastServiceStatus === 200;
+    signals.lastServiceStatus === 200;
   const simulationMessage = simulationError ? `${simulationError}. Reconnecting automatically.`
     : simulation?.error ??
       (simulation?.busy || simulation?.pendingSimulation ? "Applying the simulation or deploying the repair. Please wait."
         : signals?.lastTransferStatus === 503 ? "Service error active: real transfers are returning HTTP 503."
           : signals?.lastTransferStatus === 400 ? "Validation error active: valid transfers are returning HTTP 400."
             : signals?.lastServiceStatus === 500 ? "Service error active: demo service requests are returning HTTP 500."
-          : signals?.lastAgentStatus === 503 ? "Agent failure active: the simulated account tool is returning HTTP 503."
             : signals?.lastSlowDelayMs !== null && signals?.lastSlowDelayMs !== undefined && signals.lastSlowDelayMs >= 2000
               ? `High latency active: requests are taking ${signals.lastSlowDelayMs} ms.`
               : healthy ? "Normal operation: transfers HTTP 201."
