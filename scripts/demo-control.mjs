@@ -7,7 +7,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { randomBytes } from "node:crypto";
 import {
-  repository, policyPath, introduceDefect, assertResetPR, validationAccepted,
+  repository, policyPath, introduceDefect, matchesDeliberateDefect, assertResetPR, validationAccepted,
 } from "./demo-release.mjs";
 
 const execute = promisify(execFile);
@@ -154,7 +154,7 @@ async function main() {
           const changed = await checked("git", ["diff", "--name-only", state.reset.before, sha]);
           const before = await checked("git", ["show", `${state.reset.before}:${policyPath}`]);
           const after = await readFile(path.join(release, policyPath), "utf8");
-          intentionalReset = changed === policyPath && after.trim() === introduceDefect(before).trim();
+          intentionalReset = changed === policyPath && matchesDeliberateDefect(before, after);
         }
       }
       const validation = await command(process.execPath, ["--test", "--test-reporter=tap", "test/*.test.mjs"], release);

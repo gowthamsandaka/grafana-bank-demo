@@ -10,6 +10,11 @@ export function introduceDefect(source) {
   return source.replace(healthyPolicy, brokenPolicy);
 }
 
+export function matchesDeliberateDefect(before, after) {
+  const normalize = (source) => source.replaceAll("\r\n", "\n").trim();
+  return normalize(after) === normalize(introduceDefect(before));
+}
+
 export function assertResetPR(pr, reset) {
   if (!reset || pr.baseRefName !== "main" || pr.state !== "OPEN" ||
       pr.headRefOid !== reset.head || pr.number !== reset.number ||

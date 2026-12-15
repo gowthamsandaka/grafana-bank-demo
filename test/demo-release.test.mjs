@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { request as httpRequest } from "node:http";
 import { test } from "node:test";
-import { introduceDefect, assertResetPR, validationAccepted } from "../scripts/demo-release.mjs";
+import { introduceDefect, matchesDeliberateDefect, assertResetPR, validationAccepted } from "../scripts/demo-release.mjs";
 import { createControlServer } from "../scripts/demo-control.mjs";
 
 test("reset changes only the known healthy predicate and refuses an already-broken policy", () => {
@@ -20,6 +20,15 @@ test("only the exact approved reset PR targeting main can be merged", () => {
   for (const change of [{ baseRefName: "demo/session-audience-01" }, { headRefOid: "b".repeat(40) }, { state: "MERGED" }, { number: 3 }]) {
     assert.throws(() => assertResetPR({ ...pr, ...change }, reset), /identity changed/);
   }
+});
+
+test("exact reset comparison tolerates Windows checkout line endings but not other code changes", () => {
+  const before = "export function isTransferAvailable(amountCents: number): boolean {\n  return amountCents > 0;\n}\n";
+  const after = introduceDefect(before);
+  assert.equal(matchesDeliberateDefect(before, after.replaceAll("\n", "\r\n")), true);
+  assert.equal(matchesDeliberateDefect(before.replaceAll("\n", "\r\n"), after), true);
+  assert.equal(matchesDeliberateDefect(before, before), false);
+  assert.equal(matchesDeliberateDefect(before, after + "// unrelated change\n"), false);
 });
 
 test("a failing release is accepted only for the exact expected deliberately merged reset", () => {
