@@ -85,7 +85,7 @@ test("a failing release is accepted only for the exact expected deliberately mer
 test("each simulation rejects unrelated changes and failures from another scenario", () => {
   assert.equal(validationAccepted({ code: 0, output: "# fail 0\n" }, true), false);
   assert.equal(validationAccepted({ code: 0, output: "# fail 0\n" }, false), true);
-  for (const [id, assertion] of [["latency", "2500 !== 100"], ["agent", "503 !== 200"], ["errors-400", "400 !== 201"], ["service-errors", "500 !== 200"]]) {
+  for (const [id, assertion] of [["latency", "2500 !== 100"], ["errors-400", "400 !== 201"], ["service-errors", "500 !== 200"]]) {
     const scenario = getScenario(id);
     const source = `export function policy() {\n  ${scenario.healthy}\n}\n`;
     const broken = introduceDefect(source, id);
@@ -95,18 +95,18 @@ test("each simulation rejects unrelated changes and failures from another scenar
     const result = { code: 1, output: `not ok 1 - ${scenario.requiredTest}\n  ${assertion}\n# fail 1\n` };
     assert.equal(validationAccepted(result, true, id), true);
     assert.equal(validationAccepted(result, false, id), false);
-    assert.equal(validationAccepted(result, true, id === "agent" ? "latency" : "agent"), false);
+    assert.equal(validationAccepted(result, true, id === "latency" ? "service-errors" : "latency"), false);
   }
   assert.throws(() => getScenario("toString"), /Unknown simulation/);
 });
 
 test("parent accepts only confirmed known simulation IPC messages", () => {
   const message = { type: "simulate", id: "a".repeat(32), scenario: "service", confirmed: true };
-  for (const scenario of ["service", "errors-400", "latency", "service-errors", "agent"]) {
+  for (const scenario of ["service", "errors-400", "latency", "service-errors"]) {
     assert.equal(isSimulationRequest({ ...message, scenario }), true);
   }
   for (const invalid of [null, [], {}, { ...message, confirmed: false }, { ...message, id: "../bad" },
-    { ...message, scenario: "toString" }, { ...message, type: "deploy" }]) {
+    { ...message, scenario: "toString" }, { ...message, scenario: "agent" }, { ...message, type: "deploy" }]) {
     assert.equal(isSimulationRequest(invalid), false);
   }
 });

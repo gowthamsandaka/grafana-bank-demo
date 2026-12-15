@@ -158,11 +158,13 @@ test("normal demo requests respect the requested healthy delay", async (t) => {
   assert.ok(performance.now() - started >= 80, "The endpoint must actually delay the request");
 });
 
-test("simulated agent completes its account tool successfully", async (t) => {
+test("removed synthetic agent endpoint is unavailable while bank accounts remain healthy", async (t) => {
   const { url } = await startApp(t);
   const response = await fetch(`${url}/api/demo/agent`, { method: "POST" });
-  assert.equal(response.status, 200);
-  assert.match((await response.json()).answer, /No external AI model was called/);
+  assert.equal(response.status, 404);
+  const accounts = await fetch(`${url}/api/accounts`);
+  assert.equal(accounts.status, 200);
+  assert.equal((await accounts.json()).length, 3);
 });
 
 test("demo service is normally available", async (t) => {
@@ -244,7 +246,6 @@ test("exports bank actions as OTLP request traces, metrics, and correlated logs"
     }],
     ["/api/demo/slow?ms=100", undefined],
     ["/api/demo/error", undefined],
-    ["/api/demo/agent", { method: "POST" }],
   ]) {
     const response = await fetch(`${url}${route}`, init);
     await response.arrayBuffer();
@@ -262,9 +263,12 @@ test("exports bank actions as OTLP request traces, metrics, and correlated logs"
     event.operation.endsWith(route) && event.status === status && event.durationMs >= 0)));
   await waitFor(() => ["/v1/traces", "/v1/metrics", "/v1/logs"]
     .every((endpoint) => received.some(({ url }) => url === endpoint)));
-  await waitFor(() => received.flatMap(({ body }) => body.resourceSpans ?? [])
-    .flatMap(({ scopeSpans }) => scopeSpans.flatMap(({ spans }) => spans))
-    .some(({ name }) => name === "POST /api/demo/agent"));
+  await waitFor(() => {
+    const spans = received.flatMap(({ body }) => body.resourceSpans ?? [])
+      .flatMap(({ scopeSpans }) => scopeSpans.flatMap(({ spans }) => spans));
+    return spans.some(({ name }) => name === "GET /api/accounts") &&
+      spans.filter(({ name }) => name === "GET /api/demo/slow").length >= 2;
+  }, 30_000);
   const resources = received.flatMap(({ body }) => body.resourceSpans ?? []);
   const spans = resources.flatMap(({ scopeSpans }) => scopeSpans.flatMap(({ spans }) => spans));
   const logs = received.flatMap(({ body }) => body.resourceLogs ?? [])
@@ -286,12 +290,11 @@ test("exports bank actions as OTLP request traces, metrics, and correlated logs"
   assert.equal(errorSpan.status.code, 2);
   assert.ok(logs.some((log) => log.traceId === errorSpan.traceId
     && log.body.stringValue === "HTTP request completed with server error"));
-  const agentSpan = spans.find(({ name }) => name === "demo-agent.run");
-  assert.ok(agentSpan.attributes.some(({ key, value }) =>
-    key === "gen_ai.agent.name" && value.stringValue === "northstar-simulation-agent"));
-  const agentRequest = spans.find(({ name }) => name === "POST /api/demo/agent");
-  assert.equal(agentSpan?.traceId, agentRequest?.traceId);
-  assert.equal(agentSpan?.parentSpanId, agentRequest?.spanId);
+  assert.ok(!spans.some(({ name, attributes }) => name === "POST /api/demo/agent" ||
+    attributes.some(({ key }) => key === "gen_ai.agent.name")));
+  assert.ok(!metrics.filter(({ name }) => name === "http_server_requests_total")
+    .flatMap(({ sum }) => sum.dataPoints).some(({ attributes }) =>
+      attributes.some(({ key, value }) => key === "route" && value.stringValue === "/api/demo/agent")));
   assert.ok(metrics.some(({ name }) => name === "bank_demo_errors_total"));
   assert.ok(resources.every(({ resource }) => resource.attributes
     .some(({ key, value }) => key === "service.name" && value.stringValue === "grafana-bank")));
