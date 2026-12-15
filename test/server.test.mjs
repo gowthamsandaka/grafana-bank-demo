@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 
 const serverFile = fileURLToPath(new URL("../dist/server.js", import.meta.url));
 
-async function startApp(t, envFile = "") {
+async function startApp(t, envFile = "", onMessage) {
   const directory = await mkdtemp(path.join(tmpdir(), "grafana-bank-test-"));
   await writeFile(path.join(directory, ".env"), `PORT=0\nDATABASE_PATH=:memory:\n${envFile}`);
   const env = Object.fromEntries(
@@ -22,8 +22,9 @@ async function startApp(t, envFile = "") {
   const child = spawn(process.execPath, ["--env-file-if-exists=.env", serverFile], {
     cwd: directory,
     env,
-    stdio: ["ignore", "pipe", "pipe"],
+    stdio: ["ignore", "pipe", "pipe", ...(onMessage ? ["ipc"] : [])],
   });
+  if (onMessage) child.on("message", (message) => onMessage(message, child));
   let output = "";
   let errors = "";
   child.stdout.setEncoding("utf8").on("data", (chunk) => { output += chunk; });
@@ -38,7 +39,7 @@ async function startApp(t, envFile = "") {
   const startup = output.split("\n").filter(Boolean).map((line) => JSON.parse(line))
     .find((record) => record.message === "Grafana Bank demo started");
   assert.ok(startup, `App failed to start: ${errors}`);
-  return { url: `http://127.0.0.1:${startup.port}`, startup };
+  return { url: `http://127.0.0.1:${startup.port}`, startup, child };
 }
 
 async function waitFor(condition) {
@@ -143,37 +144,40 @@ test("simulated agent completes its account tool successfully", async (t) => {
   assert.match((await response.json()).answer, /No external AI model was called/);
 });
 
-test("bank simulation bridge requires a local confirmed request and keeps its credential server-side", async (t) => {
+test("demo service is normally available", async (t) => {
+  const { url } = await startApp(t);
+  assert.equal((await fetch(`${url}/api/demo/error`)).status, 200);
+});
+
+test("bank simulation requires local confirmation and communicates only with its parent process", async (t) => {
   const requests = [];
-  let plainTextRejection = false;
-  const controller = createServer(async (request, response) => {
-    let body = "";
-    for await (const chunk of request) body += chunk;
-    requests.push({ path: request.url, token: request.headers["x-demo-control"], body });
-    if (plainTextRejection) {
-      response.writeHead(403, { "content-type": "text/plain" }).end("Simulation approval expired");
-      return;
-    }
-    response.writeHead(200, { "content-type": "application/json" }).end('{"accepted":true}');
+  let reject = false;
+  const { url, child } = await startApp(t, "", (message, worker) => {
+    requests.push(message);
+    worker.send({ type: "simulation-result", id: message.id,
+      ...(reject ? { error: "Another simulation is active" } : { accepted: true }) });
   });
-  controller.listen(0, "127.0.0.1");
-  await once(controller, "listening");
-  t.after(() => new Promise((resolve) => { controller.closeAllConnections(); controller.close(resolve); }));
-  const { url } = await startApp(t, `DEMO_CONTROL_TOKEN=test-only\nDEMO_CONTROL_PORT=${controller.address().port}\n`);
   const send = (headers = {}, body = '{"scenario":"service","confirmed":true}') => fetch(`${url}/api/demo/simulation`, {
     method: "POST", headers: { "content-type": "application/json", ...headers }, body,
   });
   assert.equal((await send()).status, 403);
   assert.equal((await send({ origin: "https://example.com", "x-demo-simulation": "confirmed" })).status, 403);
   assert.equal(requests.length, 0);
+  assert.equal((await send({ origin: url, "x-demo-simulation": "confirmed" }, '{"scenario":"unknown","confirmed":true}')).status, 400);
+  child.send({ type: "demo-status", status: { busy: false, pendingSimulation: false, error: null } });
   const result = await send({ origin: url, "x-demo-simulation": "confirmed" });
   assert.equal(result.status, 200);
   assert.deepEqual(await result.json(), { accepted: true });
-  assert.deepEqual(requests, [{ path: "/api/simulate", token: "test-only", body: '{"scenario":"service","confirmed":true}' }]);
-  plainTextRejection = true;
+  assert.equal(requests.length, 1);
+  assert.match(requests[0].id, /^[a-f0-9]{32}$/);
+  assert.deepEqual({ ...requests[0], id: null }, { type: "simulate", id: null, scenario: "service", confirmed: true });
+  reject = true;
   const rejected = await send({ origin: url, "x-demo-simulation": "confirmed" });
-  assert.equal(rejected.status, 403);
-  assert.deepEqual(await rejected.json(), { error: "Simulation approval expired" });
+  assert.equal(rejected.status, 409);
+  assert.deepEqual(await rejected.json(), { error: "Another simulation is active" });
+  const status = await (await fetch(`${url}/api/demo/simulation`)).json();
+  assert.equal(status.available, true);
+  assert.equal(status.busy, false);
 });
 
 test("exports bank actions as OTLP request traces, metrics, and correlated logs", async (t) => {
@@ -201,7 +205,7 @@ test("exports bank actions as OTLP request traces, metrics, and correlated logs"
     "OTEL_METRIC_EXPORT_INTERVAL=100",
     "OTEL_METRIC_EXPORT_TIMEOUT=100",
   ].join("\n"));
-  assert.equal((await fetch(`${url}/api/demo/error`)).status, 503);
+  assert.equal((await fetch(`${url}/api/demo/error?kind=temporary`)).status, 503);
   await fetch(`${url}/api/demo/agent`, { method: "POST" });
   await waitFor(() => ["/v1/traces", "/v1/metrics", "/v1/logs"]
     .every((endpoint) => received.some(({ url }) => url === endpoint)));

@@ -4,7 +4,7 @@ export const healthyPolicy = "return amountCents > 0;";
 export const brokenPolicy = "return amountCents < 0;";
 export const scenarios = {
   service: {
-    name: "service errors", path: policyPath, healthy: healthyPolicy, broken: brokenPolicy,
+    name: "503 transfer errors", path: policyPath, healthy: healthyPolicy, broken: brokenPolicy,
     requiredTest: "posts a valid transfer and updates both account balances",
     failures: [
       ["posts a valid transfer and updates both account balances", /503 !== 201/],
@@ -24,11 +24,29 @@ export const scenarios = {
     requiredTest: "simulated agent completes its account tool successfully",
     failures: [["simulated agent completes its account tool successfully", /503 !== 200/]],
   },
+  "errors-400": {
+    name: "400 errors", path: "src/transfer-limit.ts",
+    healthy: "return Number.MAX_SAFE_INTEGER;", broken: "return 0;",
+    requiredTest: "posts a valid transfer and updates both account balances",
+    failures: [["posts a valid transfer and updates both account balances", /400 !== 201/]],
+  },
+  "service-errors": {
+    name: "service errors", path: "src/service-policy.ts",
+    healthy: "return true;", broken: "return false;",
+    requiredTest: "demo service is normally available",
+    failures: [["demo service is normally available", /500 !== 200/]],
+  },
 };
 
 export function getScenario(id) {
   if (!Object.hasOwn(scenarios, id)) throw new Error("Unknown simulation scenario.");
   return scenarios[id];
+}
+
+export function isSimulationRequest(value) {
+  return value !== null && typeof value === "object" && value.type === "simulate" &&
+    typeof value.id === "string" && /^[a-f0-9]{32}$/.test(value.id) &&
+    Object.hasOwn(scenarios, value.scenario) && value.confirmed === true;
 }
 
 export function introduceDefect(source, scenario = "service") {
@@ -53,7 +71,7 @@ export function assertResetPR(pr, reset) {
 }
 
 export function validationAccepted(result, intentionalReset, scenario = "service") {
-  if (result.code === 0) return true;
+  if (result.code === 0) return !intentionalReset;
   const { requiredTest, failures: allowedFailures } = getScenario(scenario);
   const expected = new Map(allowedFailures);
   const failures = [...result.output.matchAll(/^not ok \d+ - ([^\r\n]+)\r?$/gm)];
