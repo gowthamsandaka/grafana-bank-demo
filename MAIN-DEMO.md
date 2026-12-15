@@ -5,11 +5,10 @@
 Use the bank at http://localhost:3001. Open its **Simulation** tab:
 
 - **Simulate 503 Errors**: real valid transfers repeatedly return HTTP 503.
-- **Simulate 400 Errors**: valid transfers are incorrectly rejected with HTTP 400.
-- **Simulate High Latency**: normal slow-route requests repeatedly take 2.5 seconds.
-- **Simulate Service Errors**: recurring demo-service requests return HTTP 500.
-- **Simulate AI Agent Issues**: the simulated account tool repeatedly fails with
-  HTTP 503 and records failed agent operations. No external model or API key is used.
+
+The presentation is intentionally limited to this one scenario. The other backend
+demo mechanisms remain intact, but their buttons are not shown. Continuous transfer
+traffic starts automatically; no separate workload controls are needed.
 
 There is no branch/commit banner, copied repair prompt, or separate presenter workflow.
 Git identity remains available in backend telemetry for investigation.
@@ -37,7 +36,7 @@ Git identity remains available in backend telemetry for investigation.
 8. The background service validates and deploys the new main automatically. Verify
    normal operation in the bank and its real request activity, then **All clear** after old failures leave
    its observation window.
-9. Choose the same simulation or another one for the next presentation. Each cycle
+9. Choose **Simulate 503 Errors** again for the next presentation. Each cycle
    creates fresh telemetry and PRs. Only one code regression is introduced at a time.
 
 ## Background setup
@@ -80,9 +79,9 @@ from a green static change review.
   checked before deploying a deliberately broken version. Other failing releases are
   rejected. The deliberate commit's CI is honestly red; branch protection is never bypassed.
 - Main is polled every 15 seconds. Investigation, CI and deployment take variable time.
-  Configure one Watch for each scenario. Five-minute scanning is not one-minute
-  detection. Observation windows also affect detection and recovery. The 400 Watch
-  must explicitly monitor HTTP 400; a 5xx Watch cannot detect that scenario.
+  Keep the transfer503 Watch active; the other scenario Watches are not needed
+  for this presentation. Five-minute scanning is not one-minute detection.
+  Observation windows also affect detection and recovery.
 - Human-reviewed repair PRs and deployment verification are realistic SDLC steps.
   Deliberately publishing known-broken code with narrowly accepted test failures is demo-only.
 - Assistant rules guide behavior but cannot guarantee arbitrary wording produces an
