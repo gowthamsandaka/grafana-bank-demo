@@ -56,6 +56,18 @@ POSTs require the local bank origin, confirmation and a custom request header.
 Keep this computer available. The worker uses the existing authenticated GitHub
 connection; missing permissions are errors, never bypassed.
 
+Grafana Assistant uses its own **Grafana Cloud** managed sandbox, not an external
+coding-agent handoff. Its repository GitHub connection needs Read Access, Open Pull
+Requests and Change review. This public repository uses **Ask before publishing**:
+Grafana requires a **Create PR** approval; automatic publication is private-repository
+only. Human merge approval remains separate.
+
+The sandbox's default image does not include Node/npm. After merging setup, refresh
+this repository's managed-sandbox environment to build [.grafana/Dockerfile](.grafana/Dockerfile).
+It extends Grafana's supplied image with Node/npm while preserving its existing
+tools. Verify a successful image build and actual test execution; do not infer them
+from a green static change review.
+
 ## What is real, and what is deliberately simulated
 
 - This is a local deployment of a fictional bank from GitHub main, not hosted production.
