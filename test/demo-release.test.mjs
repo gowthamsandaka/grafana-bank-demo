@@ -42,6 +42,14 @@ test("a failing release is accepted only for the exact expected deliberately mer
   assert.equal(validationAccepted({ ...expected, output: expected.output.replace("# fail 1", "# fail 2") }, true), false);
   assert.equal(validationAccepted({ ...expected, output: expected.output.replace("503 !== 201", "500 !== 201") }, true), false);
   assert.equal(validationAccepted({ ...expected, output: expected.output.replace("posts a valid transfer and updates both account balances", "unrelated test") }, true), false);
+  const withPolicyTest = {
+    code: 1,
+    output: expected.output.replace("# fail 1", "# Subtest: isTransferAvailable allows only positive amounts\nnot ok 4 - isTransferAvailable allows only positive amounts\n  false !== true\n# fail 2"),
+  };
+  assert.equal(validationAccepted(withPolicyTest, true), true);
+  assert.equal(validationAccepted(withPolicyTest, false), false);
+  assert.equal(validationAccepted({ ...withPolicyTest, output: withPolicyTest.output.replace("false !== true", "503 !== 201") }, true), false);
+  assert.equal(validationAccepted({ ...withPolicyTest, output: withPolicyTest.output.replaceAll("isTransferAvailable allows only positive amounts", "unrelated test") }, true), false);
 });
 
 test("local presenter mutations require a same-origin approval token and valid JSON", async (t) => {
