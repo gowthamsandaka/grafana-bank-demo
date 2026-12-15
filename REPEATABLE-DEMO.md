@@ -12,6 +12,8 @@ Never merge a fix into that baseline. A fresh audience gets a fresh `demo/sessio
   on the baseline and should pass after Grafana Assistant's fix.
 - The new **Transfer demo traffic** UI button sends valid alternating one-cent transfers
   every five seconds. OFF stops requests; it does not repair the code.
+- Light healthy account/slow-route requests continue every 15 seconds so the existing
+  Watcher can observe fresh healthy data instead of retaining old unknown latency findings.
 - The GitHub repository contains the running session's source, including the defect.
 - Grafana Assistant is the PR author. Its linked GitHub account and repository settings
   must allow read access and PR publishing. Leave **Ask before publishing** enabled.

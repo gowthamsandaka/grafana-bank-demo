@@ -159,6 +159,23 @@ app.post("/api/demo/activity", (_request, response, next) => {
 let transferTraffic: NodeJS.Timeout | undefined;
 let nextTransferForward = true;
 
+if (process.env.DEMO_BASELINE !== "off") {
+  setInterval(() => {
+    const address = server.address();
+    if (!address || typeof address === "string") return;
+    for (const route of ["/api/accounts", "/api/demo/slow?ms=150"]) {
+      void fetch(`http://127.0.0.1:${address.port}${route}`)
+        .then(async (result) => {
+          await result.arrayBuffer();
+          if (!result.ok) throw new Error(`HTTP ${result.status} on ${route}`);
+        })
+        .catch((error: unknown) => emitLog("error", "Remediation baseline traffic failed", {
+          error: error instanceof Error ? error.message : String(error),
+        }));
+    }
+  }, 15_000).unref();
+}
+
 async function sendDemoTransfer(): Promise<void> {
   const address = server.address();
   if (!address || typeof address === "string") return;
