@@ -23,6 +23,7 @@ type Simulation = {
   busy: boolean;
   pendingSimulation: boolean;
   error: string | null;
+  phase: string | null;
   app: { lastTransferStatus: number | null; lastSlowDelayMs: number | null; lastServiceStatus: number | null };
   activity: { at: string; operation: string; status: number; durationMs: number }[];
 };
@@ -225,7 +226,7 @@ export function App() {
     signals.lastServiceStatus === 200;
   const simulationMessage = simulationError ? `${simulationError}. Reconnecting automatically.`
     : simulation?.error ??
-      (simulation?.busy || simulation?.pendingSimulation ? "Applying the simulation or deploying the repair. Please wait."
+      (simulation?.busy || simulation?.pendingSimulation ? `${simulation.phase ?? "Preparing the simulation"}. Please wait.`
         : signals?.lastTransferStatus === 503 ? "Service error active: real transfers are returning HTTP 503."
           : signals?.lastTransferStatus === 400 ? "Validation error active: valid transfers are returning HTTP 400."
             : signals?.lastServiceStatus === 500 ? "Service error active: demo service requests are returning HTTP 500."

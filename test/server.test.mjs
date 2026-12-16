@@ -198,9 +198,19 @@ test("bank simulation requires local confirmation and communicates only with its
   const rejected = await send({ origin: url, "x-demo-simulation": "confirmed" });
   assert.equal(rejected.status, 409);
   assert.deepEqual(await rejected.json(), { error: "Another simulation is active" });
-  const status = await (await fetch(`${url}/api/demo/simulation`)).json();
+  let status = await (await fetch(`${url}/api/demo/simulation`)).json();
   assert.equal(status.available, true);
   assert.equal(status.busy, false);
+  assert.equal(status.phase, null);
+  const phase = "Checking the simulation before publishing";
+  child.send({ type: "demo-status", status: { busy: true, pendingSimulation: true, error: null, phase } });
+  for (let attempt = 0; attempt < 50 && status.phase !== phase; attempt++) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    status = await (await fetch(`${url}/api/demo/simulation`)).json();
+  }
+  assert.equal(status.phase, phase);
+  assert.equal(status.busy, true);
+  assert.equal(status.pendingSimulation, true);
 });
 
 test("exports bank actions as OTLP request traces, metrics, and correlated logs", async (t) => {

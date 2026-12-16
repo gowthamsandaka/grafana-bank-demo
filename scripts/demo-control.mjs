@@ -69,6 +69,23 @@ export function deploymentRetryPending(failure, sha, now = Date.now()) {
   return failure?.commit === sha && now < failure.retryAt;
 }
 
+export async function assertValidatedCheckout(checkout, tree) {
+  if (await checked("git", ["rev-parse", "HEAD^{tree}"], checkout) !== tree ||
+      await checked("git", ["status", "--porcelain"], checkout)) {
+    throw new Error("Validated simulation checkout changed; refusing artifact reuse.");
+  }
+}
+
+export async function promoteValidatedSimulation(checkout, release, commit, tree) {
+  await assertValidatedCheckout(checkout, tree);
+  if (await checked("git", ["rev-parse", `${commit}^{tree}`], checkout) !== tree) {
+    throw new Error("Published simulation differs from the validated source.");
+  }
+  await checked("git", ["checkout", "--detach", commit], checkout);
+  mkdirSync(path.dirname(release), { recursive: true });
+  await checked("git", ["worktree", "move", checkout, release], path.dirname(checkout));
+}
+
 async function main() {
   mkdirSync(stateDir, { recursive: true });
   const stateFile = path.join(stateDir, "state.json");
@@ -83,12 +100,19 @@ async function main() {
   };
   let bank = null;
   let failedDeployment = null;
+  let backgroundOperation = null;
   let backgroundFailure = false;
   let stopping = false;
   const publishStatus = () => {
-    if (bank?.connected) bank.send({ type: "demo-status", status: state }, (error) => {
+    const status = { ...state, busy: state.busy && state.phase !== state.deployedPhase };
+    if (bank?.connected) bank.send({ type: "demo-status", status }, (error) => {
       if (error && !stopping) console.error("Bank status delivery failed:", error.message);
     });
+  };
+  const setPhase = (phase) => {
+    state.phase = phase;
+    console.log(`[${new Date().toISOString()}] ${phase}`);
+    publishStatus();
   };
   async function exclusive(action, background = false) {
     if (state.busy) throw new Error("An operation is already running.");
@@ -110,19 +134,24 @@ async function main() {
     return sha;
   }
   async function validateCheckout(checkout, intentional, scenario = "service") {
+    setPhase(intentional ? "Building the simulation" : "Building the application update");
     let build = await command(process.execPath, [npmCli, "run", "build"], checkout);
     if (build.code !== 0 && !existsSync(path.join(checkout, "node_modules")) &&
         /Cannot find (?:module|package|type definition file)|(?:tsc|vite)[^\r\n]*(?:not found|not recognized)/i.test(build.output)) {
-      await checked(process.execPath, [npmCli, "ci"], checkout);
+      setPhase("Preparing application dependencies");
+      await checked(process.execPath, [npmCli, "ci", "--prefer-offline"], checkout);
+      setPhase(intentional ? "Building the simulation" : "Building the application update");
       build = await command(process.execPath, [npmCli, "run", "build"], checkout);
     }
     if (build.code !== 0) throw new Error(`Build failed: ${build.output.slice(-3000)}`);
+    setPhase(intentional ? "Checking the simulation before publishing" : "Checking the application update");
     const result = await command(process.execPath, ["--test", "--test-reporter=tap", "test/*.test.mjs"], checkout);
     if (!validationAccepted(result, intentional, scenario)) throw new Error(`Tests failed; refusing deployment. ${result.output.slice(-3000)}`);
   }
   async function simulate(scenario) {
     const definition = getScenario(scenario);
     state.error = null;
+    setPhase("Preparing the requested simulation");
     const before = await fetchMain();
     if (before !== state.deployedCommit) throw new Error("Wait for the latest main to finish deploying.");
     for (const [id, policy] of Object.entries(scenarios)) {
@@ -133,51 +162,70 @@ async function main() {
     const checkout = path.join(stateDir, "simulations", `${Date.now()}-${randomBytes(3).toString("hex")}`);
     mkdirSync(path.dirname(checkout), { recursive: true });
     await checked("git", ["worktree", "add", "--detach", checkout, before]);
+    let promoted = false;
     try {
       await writeFile(path.join(checkout, definition.path), broken);
-      state.phase = "Validating the requested simulation";
+      await checked("git", ["add", "--", definition.path], checkout);
+      await checked("git", ["-c", "user.name=Copilot", "-c",
+        "user.email=223556219+Copilot@users.noreply.github.com", "commit", "-m",
+        "Validate the requested demo simulation\n\nCo-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>"], checkout);
+      const validatedTree = await checked("git", ["rev-parse", "HEAD^{tree}"], checkout);
       await validateCheckout(checkout, true, scenario);
+      await assertValidatedCheckout(checkout, validatedTree);
+      if (await fetchMain() !== before) throw new Error("Main advanced during validation. No bad change was published; try again.");
+      const baseTree = await checked("git", ["rev-parse", `${before}^{tree}`]);
+      setPhase("Publishing the confirmed simulation");
+      const blob = await github("POST", "git/blobs", { content: Buffer.from(broken).toString("base64"), encoding: "base64" });
+      const tree = await github("POST", "git/trees", {
+        base_tree: baseTree, tree: [{ path: definition.path, mode: "100644", type: "blob", sha: objectSha(blob) }],
+      });
+      if (objectSha(tree) !== validatedTree) throw new Error("GitHub source differs from the validated simulation.");
+      const commit = await github("POST", "git/commits", {
+        message: `Demo simulation: ${definition.name}\n\nConfirmed deliberate regression in the fictional bank only.\n\nCo-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>`,
+        tree: objectSha(tree), parents: [before],
+      });
+      const sha = objectSha(commit);
+      state.reset = { scenario, before, commit: sha, createdAt: new Date().toISOString() };
+      await save();
+      await github("PATCH", "git/refs/heads/main", { sha, force: false });
+      state.pendingSimulation = true;
+      failedDeployment = null;
+      if (await fetchMain() !== sha) throw new Error("Main advanced after publishing. The newest version will be validated separately.");
+      const release = path.join(stateDir, "releases", sha);
+      setPhase("Starting the validated simulation");
+      await promoteValidatedSimulation(checkout, release, sha, validatedTree);
+      promoted = true;
+      await deploy({ commit: sha, tree: validatedTree });
     } finally {
-      await checked("git", ["worktree", "remove", "--force", checkout]);
+      if (!promoted && existsSync(checkout)) await checked("git", ["worktree", "remove", "--force", checkout]);
     }
-    if (await fetchMain() !== before) throw new Error("Main advanced during validation. No bad change was published; try again.");
-    const baseTree = await checked("git", ["rev-parse", `${before}^{tree}`]);
-    const blob = await github("POST", "git/blobs", { content: Buffer.from(broken).toString("base64"), encoding: "base64" });
-    const tree = await github("POST", "git/trees", {
-      base_tree: baseTree, tree: [{ path: definition.path, mode: "100644", type: "blob", sha: objectSha(blob) }],
-    });
-    const commit = await github("POST", "git/commits", {
-      message: `Demo simulation: ${definition.name}\n\nConfirmed deliberate regression in the fictional bank only.\n\nCo-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>`,
-      tree: objectSha(tree), parents: [before],
-    });
-    state.reset = { scenario, before, commit: objectSha(commit), createdAt: new Date().toISOString() };
-    await save();
-    state.phase = "Publishing the confirmed simulation";
-    await github("PATCH", "git/refs/heads/main", { sha: objectSha(commit), force: false });
-    state.pendingSimulation = true;
-    failedDeployment = null;
-    await deploy();
   }
   function onBankMessage(message, source) {
     if (!isSimulationRequest(message)) {
       console.error("Rejected invalid bank simulation message.");
       return;
     }
-    if (state.busy) {
+    if (state.pendingSimulation || (state.busy && state.phase !== state.deployedPhase)) {
       source.send({ type: "simulation-result", id: message.id, error: "A simulation or deployment is already running." },
         (error) => { if (error) console.error("Simulation acknowledgement failed:", error.message); });
       return;
     }
-    void exclusive(() => simulate(message.scenario)).catch((error) => console.error("Simulation failed:", error.message));
+    state.pendingSimulation = true;
+    setPhase("Preparing the requested simulation");
+    const pendingPoll = backgroundOperation;
+    void (async () => {
+      if (pendingPoll) await pendingPoll;
+      await exclusive(() => simulate(message.scenario));
+    })().catch((error) => console.error("Simulation failed:", error.message));
     source.send({ type: "simulation-result", id: message.id, accepted: true },
       (error) => { if (error) console.error("Simulation acknowledgement failed:", error.message); });
   }
-  async function deploy() {
+  async function deploy(validated) {
     const sha = await fetchMain();
     if (reconcileMainStatus(state, sha, backgroundFailure)) { backgroundFailure = false; return; }
     if (deploymentRetryPending(failedDeployment, sha)) return;
     state.error = null;
-    state.phase = "Validating the next application version";
+    setPhase("Preparing the application update");
     try {
       const release = path.join(stateDir, "releases", sha);
       if (!existsSync(release)) {
@@ -195,8 +243,13 @@ async function main() {
         intentional = changed === definition.path &&
           matchesDeliberateDefect(before, await readFile(path.join(release, definition.path), "utf8"), scenario);
       }
-      await validateCheckout(release, intentional, scenario);
+      if (validated?.commit === sha && intentional) {
+        await assertValidatedCheckout(release, validated.tree);
+      } else {
+        await validateCheckout(release, intentional, scenario);
+      }
       if (await fetchMain() !== sha) throw new Error("Main advanced during deployment validation. Retry the new head.");
+      setPhase(intentional ? "Starting the validated simulation" : "Starting the repaired application");
       if (bank) {
         const stopped = new Promise((resolve) => bank.once("exit", resolve));
         bank.kill();
@@ -261,7 +314,11 @@ async function main() {
   }
   console.log("Northstar Bank: http://localhost:3001 (background automation has no HTTP listener)");
   const poll = setInterval(() => {
-    if (!state.busy) void exclusive(deploy, true).catch((error) => console.error("Deployment:", error.message));
+    if (!state.busy && !state.pendingSimulation) {
+      backgroundOperation = exclusive(deploy, true)
+        .catch((error) => console.error("Deployment:", error.message))
+        .finally(() => { backgroundOperation = null; });
+    }
   }, 15_000);
   const status = setInterval(publishStatus, 1000);
   status.unref();
