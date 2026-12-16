@@ -69,6 +69,14 @@ export function deploymentRetryPending(failure, sha, now = Date.now()) {
   return failure?.commit === sha && now < failure.retryAt;
 }
 
+export async function runQueuedSimulation(pendingPoll, state, action) {
+  if (pendingPoll) {
+    await pendingPoll;
+    if (state.error !== null) return;
+  }
+  await action();
+}
+
 export async function assertValidatedCheckout(checkout, tree) {
   if (await checked("git", ["rev-parse", "HEAD^{tree}"], checkout) !== tree ||
       await checked("git", ["status", "--porcelain"], checkout)) {
@@ -213,10 +221,8 @@ async function main() {
     state.pendingSimulation = true;
     setPhase("Preparing the requested simulation");
     const pendingPoll = backgroundOperation;
-    void (async () => {
-      if (pendingPoll) await pendingPoll;
-      await exclusive(() => simulate(message.scenario));
-    })().catch((error) => console.error("Simulation failed:", error.message));
+    void runQueuedSimulation(pendingPoll, state, () => exclusive(() => simulate(message.scenario)))
+      .catch((error) => console.error("Simulation failed:", error.message));
     source.send({ type: "simulation-result", id: message.id, accepted: true },
       (error) => { if (error) console.error("Simulation acknowledgement failed:", error.message); });
   }

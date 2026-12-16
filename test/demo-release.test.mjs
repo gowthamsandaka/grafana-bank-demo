@@ -5,7 +5,30 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { introduceDefect, matchesDeliberateDefect, assertResetPR, validationAccepted, getScenario, isSimulationRequest } from "../scripts/demo-release.mjs";
-import { deploymentRetryPending, reconcileMainStatus, promoteValidatedSimulation } from "../scripts/demo-control.mjs";
+import { deploymentRetryPending, reconcileMainStatus, promoteValidatedSimulation, runQueuedSimulation } from "../scripts/demo-control.mjs";
+
+test("a simulation queued behind a failed main deployment preserves its actual error", async () => {
+  const state = { error: null, pendingSimulation: true };
+  let releasePoll;
+  const poll = new Promise((resolve) => { releasePoll = resolve; });
+  let started = false;
+  const queued = runQueuedSimulation(poll, state, () => { started = true; });
+  state.error = "Build failed; refusing deployment.";
+  state.pendingSimulation = false;
+  releasePoll();
+  await queued;
+  assert.equal(started, false);
+  assert.equal(state.error, "Build failed; refusing deployment.");
+});
+
+test("an accepted queued simulation runs after a successful poll or deployment, and an explicit retry can proceed", async () => {
+  let attempts = 0;
+  const state = { error: null, pendingSimulation: false };
+  await runQueuedSimulation(Promise.resolve(), state, () => { attempts++; });
+  state.error = "Previous simulation failed";
+  await runQueuedSimulation(null, state, () => { attempts++; });
+  assert.equal(attempts, 2);
+});
 
 function simulationCheckout(t) {
   const root = mkdtempSync(path.join(tmpdir(), "northstar-release-"));
