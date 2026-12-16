@@ -22,6 +22,8 @@ Git identity remains available in backend telemetry for investigation.
    main without force, and deploys it. No manual Git steps or prepared PR are needed.
    Concurrent main changes and branch protection are not bypassed.
    Do not click repeatedly while it is applying. Errors are shown explicitly.
+   The status shows preparation, dependency setup, build, checks, publication and
+   startup separately. A click is not an instantaneous error toggle.
 3. Wait for the bank's live simulation status to show the actual failure or latency.
    Recurring traffic continues after deployment; this is not a one-off synthetic click.
 4. Open the scenario's Grafana **Watch**, wait for detection or use **Run now**, then open
@@ -108,6 +110,12 @@ from a green static change review.
   checked before deploying a deliberately broken version. Other failing releases are
   rejected. The deliberate commit's CI is honestly red; branch protection is never bypassed.
 - Main is polled every 15 seconds. Investigation, CI and deployment take variable time.
+  Routine polling does not display as an active simulation or deployment.
+  Simulation builds and runs the full test suite before publication. Its exact
+  validated Git tree and built checkout are promoted to the published commit,
+  avoiding a second dependency installation, build and test run for the same
+  source. Dirty or mismatched trees are rejected; normal repair releases and
+  retries still run their full validation.
   Keep the transfer503 Watch active; the other scenario Watches are not needed
   for this presentation. Five-minute scanning is not one-minute detection.
   Observation windows also affect detection and recovery.

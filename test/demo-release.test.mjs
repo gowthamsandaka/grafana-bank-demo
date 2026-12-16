@@ -1,7 +1,77 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { introduceDefect, matchesDeliberateDefect, assertResetPR, validationAccepted, getScenario, isSimulationRequest } from "../scripts/demo-release.mjs";
-import { deploymentRetryPending, reconcileMainStatus } from "../scripts/demo-control.mjs";
+import { deploymentRetryPending, reconcileMainStatus, promoteValidatedSimulation, runQueuedSimulation } from "../scripts/demo-control.mjs";
+
+test("a simulation queued behind a failed main deployment preserves its actual error", async () => {
+  const state = { error: null, pendingSimulation: true };
+  let releasePoll;
+  const poll = new Promise((resolve) => { releasePoll = resolve; });
+  let started = false;
+  const queued = runQueuedSimulation(poll, state, () => { started = true; });
+  state.error = "Build failed; refusing deployment.";
+  state.pendingSimulation = false;
+  releasePoll();
+  await queued;
+  assert.equal(started, false);
+  assert.equal(state.error, "Build failed; refusing deployment.");
+});
+
+test("an accepted queued simulation runs after a successful poll or deployment, and an explicit retry can proceed", async () => {
+  let attempts = 0;
+  const state = { error: null, pendingSimulation: false };
+  await runQueuedSimulation(Promise.resolve(), state, () => { attempts++; });
+  state.error = "Previous simulation failed";
+  await runQueuedSimulation(null, state, () => { attempts++; });
+  assert.equal(attempts, 2);
+});
+
+function simulationCheckout(t) {
+  const root = mkdtempSync(path.join(tmpdir(), "northstar-release-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8", windowsHide: true }).trim();
+  git("init", "--quiet");
+  git("config", "user.name", "Release test");
+  git("config", "user.email", "release@example.invalid");
+  writeFileSync(path.join(root, ".gitignore"), "dist/\n");
+  writeFileSync(path.join(root, "policy.ts"), "return amount > 0;\n");
+  git("add", ".");
+  git("commit", "--quiet", "-m", "Healthy fixture");
+  const base = git("rev-parse", "HEAD");
+  const checkout = path.join(root, "candidate");
+  git("worktree", "add", "--detach", checkout, base);
+  writeFileSync(path.join(checkout, "policy.ts"), "return amount < 0;\n");
+  git("-C", checkout, "add", "policy.ts");
+  git("-C", checkout, "commit", "--quiet", "-m", "Validated fixture");
+  const tree = git("-C", checkout, "rev-parse", "HEAD^{tree}");
+  const commit = git("commit-tree", tree, "-p", base, "-m", "Published fixture");
+  mkdirSync(path.join(checkout, "dist"));
+  writeFileSync(path.join(checkout, "dist", "validated-build.txt"), "validated broken policy");
+  return { git, checkout, release: path.join(root, "release"), base, tree, commit };
+}
+
+test("simulation promotion keeps built artifacts while checking out the exact published source tree", async (t) => {
+  const fixture = simulationCheckout(t);
+  const { checkout, release, commit, tree, git } = fixture;
+  await promoteValidatedSimulation(checkout, release, commit, tree);
+  assert.equal(existsSync(checkout), false);
+  assert.equal(git("-C", release, "rev-parse", "HEAD"), commit);
+  assert.equal(git("-C", release, "status", "--porcelain"), "");
+  assert.equal(readFileSync(path.join(release, "dist", "validated-build.txt"), "utf8"), "validated broken policy");
+});
+
+test("simulation promotion rejects a changed checkout and a different published source tree", async (t) => {
+  const { checkout, release, commit, tree, base } = simulationCheckout(t);
+  await assert.rejects(promoteValidatedSimulation(checkout, release, base, tree), /differs from the validated/);
+  writeFileSync(path.join(checkout, "policy.ts"), "unvalidated change\n");
+  await assert.rejects(promoteValidatedSimulation(checkout, release, commit, tree), /checkout changed/);
+  assert.equal(existsSync(release), false);
+  assert.equal(existsSync(checkout), true);
+});
 
 test("a failed deployment retries after cooldown without blocking a newer main", () => {
   const failure = { commit: "failed", retryAt: 60_000 };

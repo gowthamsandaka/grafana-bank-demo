@@ -49,8 +49,8 @@ const demoLatency = meter.createHistogram("bank_demo_latency_ms", {
   description: "Latency of intentionally delayed demo requests",
   unit: "ms",
 });
-type WorkerStatus = { busy: boolean; pendingSimulation: boolean; error: string | null };
-let workerStatus: WorkerStatus = { busy: true, pendingSimulation: false, error: null };
+type WorkerStatus = { busy: boolean; pendingSimulation: boolean; error: string | null; phase: string | null };
+let workerStatus: WorkerStatus = { busy: true, pendingSimulation: false, error: null, phase: null };
 const pendingSimulations = new Map<string, { response: Response; timer: NodeJS.Timeout }>();
 const simulationActivity: { at: string; operation: string; status: number; durationMs: number }[] = [];
 function record(value: unknown): value is Record<string, unknown> {
@@ -62,7 +62,10 @@ process.on("message", (message: unknown) => {
     const status = message.status;
     if (typeof status.busy === "boolean" && typeof status.pendingSimulation === "boolean" &&
         (status.error === null || typeof status.error === "string")) {
-      workerStatus = { busy: status.busy, pendingSimulation: status.pendingSimulation, error: status.error };
+      workerStatus = {
+        busy: status.busy, pendingSimulation: status.pendingSimulation, error: status.error,
+        phase: typeof status.phase === "string" ? status.phase : null,
+      };
     } else emitLog("warn", "Rejected malformed deployment status");
   } else if (message.type === "simulation-result" && typeof message.id === "string") {
     const pending = pendingSimulations.get(message.id);
