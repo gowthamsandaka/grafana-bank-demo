@@ -110,6 +110,12 @@ from a green static change review.
   checked before deploying a deliberately broken version. Other failing releases are
   rejected. The deliberate commit's CI is honestly red; branch protection is never bypassed.
 - Main is polled every 15 seconds. Investigation, CI and deployment take variable time.
+  Startup allows up to two minutes for the exact deployed commit to become ready.
+  Refused connections and probe timeouts are retried during startup. If a live
+  child is still starting after that deadline, the next poll checks that same
+  process instead of rebuilding and restarting it. Transfer traffic resumes only
+  after the expected commit responds. A single-port restart can still briefly
+  disconnect the browser; reopen the bank URL if it shows a browser error page.
   Routine polling does not display as an active simulation or deployment.
   Simulation builds and runs the full test suite before publication. Its exact
   validated Git tree and built checkout are promoted to the published commit,

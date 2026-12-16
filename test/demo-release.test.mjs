@@ -5,7 +5,60 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { introduceDefect, matchesDeliberateDefect, assertResetPR, validationAccepted, getScenario, isSimulationRequest } from "../scripts/demo-release.mjs";
-import { deploymentRetryPending, reconcileMainStatus, promoteValidatedSimulation, runQueuedSimulation } from "../scripts/demo-control.mjs";
+import { deploymentRetryPending, reconcileMainStatus, promoteValidatedSimulation, runQueuedSimulation, waitForBankStartup } from "../scripts/demo-control.mjs";
+
+test("slow bank startup survives refused and timed-out probes and resumes traffic only on the correct commit", async () => {
+  let time = 0;
+  const traffic = [];
+  const launched = { process: { exitCode: null, signalCode: null }, error: null };
+  await waitForBankStartup(launched, "repair", {
+    now: () => time, sleep: async (ms) => { time += ms; },
+    request: async (url) => {
+      if (url.endsWith("transfer-traffic")) {
+        traffic.push(time);
+        return { ok: true };
+      }
+      if (time < 5000) throw Object.assign(new Error("Connection refused"), { cause: { code: "ECONNREFUSED" } });
+      if (time < 12000) throw Object.assign(new Error("Slow probe"), { name: "TimeoutError" });
+      return { ok: true, json: async () => ({ commit: time < 20000 ? "old" : "repair" }) };
+    },
+  });
+  assert.deepEqual(traffic, [20000]);
+});
+
+test("a startup exceeding its deadline can complete on the same process on the next check", async () => {
+  let time = 0;
+  let ready = false;
+  let resumed = 0;
+  const launched = { process: { exitCode: null, signalCode: null }, error: null };
+  const options = {
+    now: () => time, sleep: async (ms) => { time += ms; },
+    request: async (url) => {
+      if (url.endsWith("transfer-traffic")) { resumed++; return { ok: true }; }
+      return { ok: true, json: async () => ({ commit: ready ? "repair" : "old" }) };
+    },
+  };
+  await assert.rejects(waitForBankStartup(launched, "repair", options), /next check will reuse this process/);
+  assert.equal(time, 120000);
+  assert.equal(resumed, 0);
+  ready = true;
+  await waitForBankStartup(launched, "repair", options);
+  assert.equal(resumed, 1);
+});
+
+test("startup reports process exit, unexpected probe errors and rejected traffic instead of success", async () => {
+  const launched = { process: { exitCode: 1, signalCode: null }, error: null };
+  await assert.rejects(waitForBankStartup(launched, "repair"), /Bank exited/);
+  launched.process.exitCode = null;
+  const failure = new Error("Invalid deployment response");
+  await assert.rejects(waitForBankStartup(launched, "repair", {
+    request: async () => { throw failure; },
+  }), (error) => error === failure);
+  await assert.rejects(waitForBankStartup(launched, "repair", {
+    request: async (url) => url.endsWith("transfer-traffic")
+      ? { ok: false } : { ok: true, json: async () => ({ commit: "repair" }) },
+  }), /Could not resume/);
+});
 
 test("a simulation queued behind a failed main deployment preserves its actual error", async () => {
   const state = { error: null, pendingSimulation: true };

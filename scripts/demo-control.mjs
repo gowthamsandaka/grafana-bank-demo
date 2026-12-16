@@ -69,6 +69,39 @@ export function deploymentRetryPending(failure, sha, now = Date.now()) {
   return failure?.commit === sha && now < failure.retryAt;
 }
 
+export async function waitForBankStartup(launched, commit, {
+  request = fetch, now = Date.now,
+  sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  timeoutMs = 120_000,
+} = {}) {
+  const deadline = now() + timeoutMs;
+  while (now() < deadline) {
+    if (launched.error) throw launched.error;
+    if (launched.process.exitCode !== null || launched.process.signalCode !== null) {
+      throw new Error("Bank exited during startup.");
+    }
+    let ready = false;
+    try {
+      const result = await request("http://127.0.0.1:3001/api/demo/deployment", {
+        signal: AbortSignal.timeout(2000),
+      });
+      ready = result.ok && (await result.json()).commit === commit;
+    } catch (error) {
+      if (error.cause?.code !== "ECONNREFUSED" && error.name !== "TimeoutError") throw error;
+    }
+    if (ready) {
+      const traffic = await request("http://127.0.0.1:3001/api/demo/transfer-traffic", {
+        method: "POST", headers: { "content-type": "application/json" }, body: '{"active":true}',
+        signal: AbortSignal.timeout(5000),
+      });
+      if (!traffic.ok) throw new Error("Could not resume real transfer traffic.");
+      return;
+    }
+    await sleep(200);
+  }
+  throw new Error("Bank startup did not become ready within 120 seconds; the next check will reuse this process.");
+}
+
 export async function runQueuedSimulation(pendingPoll, state, action) {
   if (pendingPoll) {
     await pendingPoll;
@@ -107,6 +140,7 @@ async function main() {
     await rename(`${stateFile}.tmp`, stateFile);
   };
   let bank = null;
+  let startingBank = null;
   let failedDeployment = null;
   let backgroundOperation = null;
   let backgroundFailure = false;
@@ -229,6 +263,13 @@ async function main() {
   async function deploy(validated) {
     const sha = await fetchMain();
     if (reconcileMainStatus(state, sha, backgroundFailure)) { backgroundFailure = false; return; }
+    if (startingBank?.commit === sha && bank === startingBank.process &&
+        bank.exitCode === null && bank.signalCode === null) {
+      state.error = null;
+      setPhase("Waiting for the repaired application to become ready");
+      await finishStartup(startingBank);
+      return;
+    }
     if (deploymentRetryPending(failedDeployment, sha)) return;
     state.error = null;
     setPhase("Preparing the application update");
@@ -279,8 +320,9 @@ async function main() {
       closeSync(log);
       const launched = bank;
       launched.on("message", (message) => onBankMessage(message, launched));
-      let launchError;
-      launched.once("error", (error) => { launchError = error; });
+      const startup = { process: launched, commit: sha, intentional, error: null };
+      startingBank = startup;
+      launched.once("error", (error) => { startup.error = error; });
       launched.once("exit", (code, signal) => {
         if (bank !== launched) return;
         bank = null;
@@ -291,32 +333,22 @@ async function main() {
           state.error = `Bank exited (${signal ?? code}). Check its runtime log.`;
         }
       });
-      let ready = false;
-      for (let attempt = 0; attempt < 50; attempt++) {
-        if (launchError) throw launchError;
-        if (!bank || launched.exitCode !== null) throw new Error("Bank exited during startup.");
-        try {
-          const result = await fetch("http://127.0.0.1:3001/api/demo/deployment", { signal: AbortSignal.timeout(2000) });
-          if (result.ok && (await result.json()).commit === sha) { ready = true; break; }
-        } catch (error) { if (error.cause?.code !== "ECONNREFUSED") throw error; }
-        await new Promise((resolve) => setTimeout(resolve, 200));
-      }
-      if (!ready) throw new Error("Bank startup did not become ready.");
-      const traffic = await fetch("http://127.0.0.1:3001/api/demo/transfer-traffic", {
-        method: "POST", headers: { "content-type": "application/json" }, body: '{"active":true}',
-      });
-      if (!traffic.ok) throw new Error("Could not resume real transfer traffic.");
-      state.deployedCommit = sha;
-      state.pendingSimulation = false;
-      state.deployedPhase = intentional ? "Simulation active" : "Application deployed";
-      state.phase = state.deployedPhase;
-      state.error = null;
-      failedDeployment = null;
-      console.log(`${state.phase}: ${sha}`);
+      await finishStartup(startup);
     } catch (error) {
       failedDeployment = { commit: sha, retryAt: Date.now() + 60_000 };
       throw error;
     }
+  }
+  async function finishStartup(startup) {
+    await waitForBankStartup(startup, startup.commit);
+    state.deployedCommit = startup.commit;
+    state.pendingSimulation = false;
+    state.deployedPhase = startup.intentional ? "Simulation active" : "Application deployed";
+    state.phase = state.deployedPhase;
+    state.error = null;
+    failedDeployment = null;
+    startingBank = null;
+    console.log(`${state.phase}: ${startup.commit}`);
   }
   console.log("Northstar Bank: http://localhost:3001 (background automation has no HTTP listener)");
   const poll = setInterval(() => {
